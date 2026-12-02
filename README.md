@@ -129,6 +129,8 @@ claude mcp add caucus-race -e CAUCUS_HOME=/path/to/home -- caucus mcp
 - 既に実行中のスプリントの開始・再開と、実行中でないスプリントの停止はエラーになる（二重には起動しない）
 - `answer_spike` で、AI プランナーが設定されていてストーリーの未解決のスパイクがなくなった場合は、ストーリーの見直し（`caucus plan refine` 相当）をバックグラウンドで始め、完了を待たずに返る（`refine_started: true`）。ログは `CAUCUS_HOME/logs/refine/` に出る。見直しのプロセスを起動できなかった場合も回答は記録され、`refine_started: false` と、起動できなかった理由をメッセージで返す
 - AI プランナーがスプリント計画を作成中（`plan_sprint` の実行中）は、`approve_plan`・`reject_plan` はエラーになる（完了時に AI の計画で置き換わるため）。`answer_spike` は回答だけを記録し、見直しは始めない（作成中の計画に回答が反映される）
+- AI による計画の作成とストーリーの見直しは、同じプロジェクトでは 1 つずつ実行する。MCP から起動した場合も、CLI（`caucus plan sprint`・`caucus plan refine`・`caucus spike answer`）から実行した場合も、後から始めた方は先の処理が終わるのを待つ
+- ツールは MCP サーバーごとに 1 本のワーカースレッドで 1 つずつ実行する。`get_review`（初回に AI が確認手順を作る）や `complete_review`（AI がフィードバックを変換する）が数分かかっても、サーバーは他のリクエストに応答できる
 - `start_sprint` でスプリントを開始した後に実行プロセスを起動できなかった場合、スプリントは開始済みのまま残る。原因を取り除いてから `resume_sprint` で再開する
 - `get_review` は、AI プランナーが設定されていると初回は確認手順を AI に書かせるため数分かかることがある。`complete_review` も、未変換のフィードバックを AI が変換するため時間がかかることがある
 

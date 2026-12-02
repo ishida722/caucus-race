@@ -13,7 +13,7 @@ from caucus_race.domain.entities import Feedback, Project, Spike, Story, Task
 from caucus_race.domain.errors import DomainError
 from caucus_race.domain.status import Author, SpikeStatus, SprintStatus
 from caucus_race.orchestrator import Orchestrator
-from caucus_race.plan_job import PlanJobs, run_plan_job
+from caucus_race.plan_job import PlanJobs, planning_lock, refine_story, run_plan_job
 from caucus_race.port.notifier import HumanActionRequired, Notifier
 from caucus_race.port.planner import PlannerError
 from caucus_race.port.repository import Repository
@@ -462,7 +462,7 @@ def spike_answer(
     story = story_to_refine(repo(), spike)
     if refine and story is not None:
         typer.echo(f"AI が {story.id} を見直しています...")
-        get(AIPlanningService).refine(story.id)
+        refine_story(get(AIPlanningService), get(Settings).run_dir, story.id)
         typer.echo(f"{story.id} を見直しました（caucus story show {story.id}）")
 
 
@@ -473,7 +473,8 @@ def spike_answer(
 def plan_sprint(project: str) -> None:
     """AI にスプリント計画を作らせる。差し戻された計画があれば、コメントに従って作り直させる。"""
     typer.echo("AI が計画を作成しています...")
-    sprint = get(AIPlanningService).plan(project)
+    with planning_lock(get(Settings).run_dir, project):
+        sprint = get(AIPlanningService).plan(project)
     typer.echo(f"スプリント #{sprint.number} の計画を作成しました")
     sprint_show(project)
 
@@ -488,7 +489,7 @@ def plan_run(project: str) -> None:
 @plan_app.command("refine")
 def plan_refine(story_id: str) -> None:
     """スパイクの回答を踏まえて、AI にストーリーのタスクと受け入れ条件を見直させる。"""
-    get(AIPlanningService).refine(story_id)
+    refine_story(get(AIPlanningService), get(Settings).run_dir, story_id)
     story_show(story_id)
 
 

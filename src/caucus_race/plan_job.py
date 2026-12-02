@@ -9,6 +9,9 @@ AI プランナーは数分かかることがあるため、MCP のツール呼�
 - 状態（実行中・成功・失敗）は JSON ファイルに書く。子プロセスが終了時に結果を書き込む。
   ロックが外れているのに「実行中」のままなら、途中で異常終了したとみなす。
 - 別プロセスなので、MCP サーバー（エージェントのセッション）が終わっても計画の作成は続く。
+- AI による計画の作成（plan）とストーリーの見直し（refine）は、同じストーリーのタスクを書き換えうる。
+  実際に処理するプロセスが planning_lock を取り、同じプロジェクトでは 1 つずつ実行する。
+  MCP から起動したジョブでも、CLI から直接実行した場合でも、後から来た方は先の処理が終わるのを待つ。
 - ロック・状態・ログのファイル名には、プロジェクト名を URL エンコードして使う。プロジェクト名は
   検証されていないため、`/` や `..` を含んでも run_dir / log_dir の外にファイルを作らない。
 """
@@ -21,13 +24,15 @@ import subprocess
 import sys
 import threading
 import urllib.parse
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field, ValidationError
 
-from caucus_race.domain.entities import Sprint, now
+from caucus_race.domain.entities import Project, Sprint, Story, now
 from caucus_race.domain.errors import DomainError
 from caucus_race.port.planner import PlannerError
 from caucus_race.port.workspace import WorkspaceError
@@ -115,6 +120,26 @@ def file_stem(project_name: str) -> str:
         digest = hashlib.sha256(project_name.encode("utf-8", "surrogatepass")).hexdigest()
         stem = f"{stem[: MAX_STEM_BYTES - 66]}%%{digest}"
     return stem
+
+
+@contextmanager
+def planning_lock(run_dir: Path, project_name: str) -> Iterator[None]:
+    """AI による計画の作成と見直しを、プロジェクトごとに 1 つずつ実行するためのロック。
+
+    他のプロセスが保持していれば、手放すまで待つ（どちらもバックグラウンドか、人間が待つ前提の処理）。
+    プロセスが異常終了しても、ファイル記述子が閉じられてロックは外れる。
+    """
+    run_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(run_dir / f"{file_stem(project_name)}.planning.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            logger.info("%s の AI による計画の作成・見直しが終わるのを待っています", project_name)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def plan_runner_argv(project_name: str) -> list[str]:
@@ -232,7 +257,8 @@ class PlanJobs:
 def run_plan_job(service: AIPlanningService, jobs: PlanJobs, project_name: str) -> bool:
     """（子プロセスで）計画を作り、結果をジョブの状態に書く。成功したら True。"""
     try:
-        sprint = service.plan(project_name)
+        with planning_lock(jobs.run_dir, project_name):
+            sprint = service.plan(project_name)
     # 利用者に見せるエラーは CLI（cli/main.py）と同じ型にそろえる。WorkspaceError は今の計画の処理からは
     # 起きないが、プランナーが将来 Workspace を使っても同じ扱いにするために含める
     except (DomainError, PlannerError, WorkspaceError) as e:
@@ -250,3 +276,11 @@ def run_plan_job(service: AIPlanningService, jobs: PlanJobs, project_name: str) 
         error=None,
     )
     return True
+
+
+def refine_story(service: AIPlanningService, run_dir: Path, story_id: str) -> Story:
+    """planning_lock を取って、ストーリーを見直す（caucus plan refine）。"""
+    story = service.repo.get(Story, story_id)
+    project = service.repo.get(Project, story.project_id)
+    with planning_lock(run_dir, project.name):
+        return service.refine(story_id)

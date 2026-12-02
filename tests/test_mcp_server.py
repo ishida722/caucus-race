@@ -18,9 +18,8 @@ from mcp.types import CallToolResult
 from caucus_race.domain.entities import Spike, Sprint, Story
 from caucus_race.mcp.server import create_server
 from caucus_race.port.planner import PlannedStoryDraft, SprintPlanDraft
-
-# フィクスチャ（env・planner）を共有するため import する（pyproject.toml で F401・F811 を除外）
-from tests.test_mcp_planning import Env, GatedPlanner, P, env, planner, put_sprint_in
+from tests.mcp_planning_support import Env, GatedPlanner, P
+from tests.test_mcp_planning import put_sprint_in
 
 TOOLS = {
     "add_story": {"project", "title", "description", "acceptance_criteria"},

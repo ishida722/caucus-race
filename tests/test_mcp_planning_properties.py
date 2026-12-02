@@ -34,7 +34,7 @@ from caucus_race.mcp.planning_tools import ToolFailure, call_tool  # noqa: E402
 from caucus_race.plan_job import PlanJobs, file_stem  # noqa: E402
 from caucus_race.port.planner import PlannerError  # noqa: E402
 from caucus_race.port.workspace import WorkspaceError  # noqa: E402
-from tests.test_mcp_planning import Env, GatedPlanner, P  # noqa: E402
+from tests.mcp_planning_support import Env, GatedPlanner, P  # noqa: E402
 
 # ファイル名の長さの上限（多くのファイルシステムで 255 バイト）
 NAME_MAX = 255

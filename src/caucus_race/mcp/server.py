@@ -13,6 +13,7 @@ import functools
 import logging
 from collections.abc import Awaitable, Callable
 
+import anyio
 from injector import Injector
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent
@@ -56,19 +57,25 @@ plan_sprint は時間がかかるため、開始だけしてすぐに返る。�
 logger = logging.getLogger(__name__)
 
 
-def as_tool[**P, R](fn: Callable[P, R]) -> Callable[P, Awaitable[R | CallToolResult]]:
+def as_tool[**P, R](
+    fn: Callable[P, R], worker: anyio.CapacityLimiter
+) -> Callable[P, Awaitable[R | CallToolResult]]:
     """ツールの関数を MCP のツールとして呼べる形にする。
 
     - ルール違反（DomainError など）を、エージェントに見せるエラーの結果（isError 付き）に変換する。
       SDK の ToolError を投げると「Error executing tool <name>: 」が前に付くため、結果を直接返す。
-    - async 関数にして、イベントループ上で 1 つずつ実行させる。同期関数のままだと SDK が
-      ワーカースレッドで並行に実行し、スレッドセーフでない Repository を同時に使ってしまう。
-      どのツールも SQLite の読み書きかプロセスの起動だけで、短時間に終わる。
+    - 同期の処理は、サーバーごとに 1 本のワーカースレッド（worker）で 1 つずつ実行する。
+      - イベントループ上で直接実行すると、処理の間は他のリクエストや ping、キャンセルの通知に
+        応答できなくなる。get_review（初回に確認手順を作る）と complete_review（フィードバックを
+        変換する）は AI プランナーを同期で呼ぶため、数分以上かかることがある
+      - 同時に 1 つしか実行しないので、スレッドセーフでない Repository を並行して使わない
     """
 
     @functools.wraps(fn)
     async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R | CallToolResult:
-        result = call_tool(lambda: fn(*args, **kwargs))
+        result = await anyio.to_thread.run_sync(
+            lambda: call_tool(lambda: fn(*args, **kwargs)), limiter=worker
+        )
         if isinstance(result, ToolFailure):
             logger.info("ツール %s がエラーを返しました: %s", fn.__name__, result.message)
             return CallToolResult(content=[TextContent(type="text", text=result.message)], is_error=True)
@@ -87,9 +94,10 @@ def create_server(injector: Injector | None = None) -> MCPServer:
         return container.get(HumanTools)
 
     server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS)
+    worker = anyio.CapacityLimiter(1)
 
     def tool[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
-        server.tool()(as_tool(fn))
+        server.tool()(as_tool(fn, worker))
         return fn
 
     @tool
