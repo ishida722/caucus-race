@@ -38,13 +38,24 @@ EVENT = HumanActionRequired(kind="review_ready", project="demo", message="レビ
 # --- 設定 ---
 
 
-def test_settings_load_config_toml(tmp_path: Path) -> None:
-    (tmp_path / "config.toml").write_text(
-        '[notify]\ndesktop = true\ncommand = "notify-me"\nslack_webhook_env = "HOOK"\n'
-    )
-    settings = Settings.load(tmp_path)
+def test_settings_load_config_toml(tmp_path: Path, git_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text('[notify]\ndesktop = true\ncommand = "notify-me"\nslack_webhook_env = "HOOK"\n')
+    monkeypatch.setenv("CAUCUS_CONFIG", str(config))
+    (git_repo / "sub").mkdir()
+    settings = Settings.discover(git_repo / "sub")
     assert settings.notify == NotifyConfig(desktop=True, command=["notify-me"], slack_webhook_env="HOOK")
-    assert Settings.load(tmp_path / "none").notify == NotifyConfig()
+    # リポジトリの中のどこから実行しても、ルートと git ディレクトリを見つける
+    assert settings.repo_root == git_repo.resolve()
+    assert settings.store_dir == git_repo.resolve() / "sprint"
+    assert settings.local_dir == (git_repo / ".git" / "caucus").resolve()
+    monkeypatch.setenv("CAUCUS_CONFIG", str(tmp_path / "none.toml"))
+    assert Settings.discover(git_repo).notify == NotifyConfig()
+
+
+def test_settings_outside_git_repository_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(DomainError, match="git リポジトリではありません"):
+        Settings.discover(tmp_path)
 
 
 # --- 通知 ---
@@ -115,7 +126,9 @@ def test_multi_notifier_isolates_failures(tmp_path: Path) -> None:
 
 def test_build_notifier_follows_config(tmp_path: Path) -> None:
     settings = Settings(
-        data_dir=tmp_path, notify=NotifyConfig(desktop=True, command=["x"], slack_webhook_env="HOOK")
+        repo_root=tmp_path,
+        local_dir=tmp_path,
+        notify=NotifyConfig(desktop=True, command=["x"], slack_webhook_env="HOOK"),
     )
     notifier = build_notifier(settings)
     assert isinstance(notifier, MultiNotifier)
@@ -181,20 +194,21 @@ def invoke(*args: str) -> str:
 def test_detached_sprint_runs_to_review(
     tmp_path: Path, git_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    home = tmp_path / "home"
-    monkeypatch.setenv("CAUCUS_HOME", str(home))
+    monkeypatch.chdir(git_repo)
+    monkeypatch.setenv("CAUCUS_CONFIG", str(tmp_path / "none.toml"))
     cli.container.cache_clear()
-    invoke("project", "add", "demo", "--repo", str(git_repo))
-    invoke("story", "add", "demo", "一覧画面")
-    invoke("sprint", "new", "demo", "--goal", "一覧")
-    invoke("sprint", "add", "demo", "ST-1")
+    invoke("init", "demo", "--approval", "local")
+    story_id = invoke("story", "add", "一覧画面").split()[0]
+    invoke("sprint", "new", "--goal", "一覧")
+    invoke("sprint", "add", story_id)
 
-    output = invoke("sprint", "approve", "demo", "--start")
+    output = invoke("sprint", "approve", "--start")
     assert "バックグラウンドで実行しています" in output
 
     wait_for(lambda: "[review]" in invoke("status"))
-    assert RunLock(home / "run", "demo").running() is None
-    assert "スプリント #1 は review になりました" in invoke("sprint", "logs", "demo")
+    # review になった直後は、実行プロセスがまだ終了処理中のことがある
+    wait_for(lambda: RunLock(git_repo / ".git" / "caucus" / "run", "demo").running() is None)
+    assert "スプリント #1 は review になりました" in invoke("sprint", "logs")
     assert "[review_ready] demo" in invoke("notifications")
 
 
@@ -206,7 +220,7 @@ def ai_app(tmp_path: Path, git_repo: Path) -> tuple[AIApp, FakePlanner]:
     planner = FakePlanner()
     injector = Injector(
         [
-            AppModule(Settings(data_dir=tmp_path / "data")),
+            AppModule(Settings(repo_root=tmp_path / "target", local_dir=tmp_path / "data")),
             FakeAdaptersModule(FakeExecutor(), RecordingNotifier(), planner),
         ]
     )
@@ -231,7 +245,8 @@ def test_review_report_includes_guide_and_diff(ai_app: tuple[AIApp, FakePlanner]
     _, text = app.review.report(P)
     assert "## 確認手順（AI が作成）" in text
     assert "1. uv run app" in text
-    assert "## 変更の概要" in text and ".caucus-fake/ST-1.md" in text
+    assert "## 変更の概要" in text and f".caucus-fake/{story.id}.md" in text
+    assert "sprint/stories" not in text  # caucus-race の記録の変更は成果物の概要に含めない
     assert "1 / 1 件完了" in text
     assert planner.contexts[-1].current_plan is not None
 
@@ -246,7 +261,7 @@ def test_review_report_without_ai_planner(tmp_path: Path, git_repo: Path) -> Non
     app = App(
         Injector(
             [
-                AppModule(Settings(data_dir=tmp_path / "data")),
+                AppModule(Settings(repo_root=tmp_path / "target", local_dir=tmp_path / "data")),
                 FakeAdaptersModule(FakeExecutor(), RecordingNotifier()),
             ]
         )

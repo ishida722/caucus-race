@@ -97,7 +97,7 @@ class ThreadLauncher:
 
 class Env:
     def __init__(self, tmp_path: Path, planner: GatedPlanner) -> None:
-        settings = Settings(data_dir=tmp_path / "data")
+        settings = Settings(repo_root=tmp_path / "target", local_dir=tmp_path / "data")
         notifier = RecordingNotifier()
         self.launcher = ThreadLauncher(self._make)
         self.jobs = PlanJobs(settings.run_dir, settings.log_dir, self.launcher)

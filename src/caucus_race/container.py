@@ -10,9 +10,11 @@ from caucus_race.adapter.notifier.channels import (
     SlackWebhookNotifier,
 )
 from caucus_race.adapter.notifier.console import ConsoleNotifier
-from caucus_race.adapter.persistence.sqlite import SqliteRepository
+from caucus_race.adapter.persistence.files import FileRepository
+from caucus_race.adapter.persistence.git_commit import GitStoreCommitter
 from caucus_race.adapter.planner.claude import ClaudePlanner, ClaudePlannerConfig
 from caucus_race.adapter.planner.manual import ManualPlanner
+from caucus_race.adapter.vcs.github import GitHubPullRequests
 from caucus_race.adapter.workspace.git import GitWorkspace
 from caucus_race.domain.entities import Project
 from caucus_race.domain.errors import DomainError
@@ -20,6 +22,7 @@ from caucus_race.plan_job import PlanJobs
 from caucus_race.port.executor import Executor, ExecutorFactory
 from caucus_race.port.notifier import Notifier
 from caucus_race.port.planner import Planner, PlannerFactory
+from caucus_race.port.pull_request import PullRequests
 from caucus_race.port.repository import Repository
 from caucus_race.port.workspace import Workspace
 from caucus_race.runner import BackgroundRunner
@@ -58,10 +61,7 @@ class ConfiguredPlannerFactory:
 
 def build_notifier(settings: Settings) -> Notifier:
     """config.toml の [notify] に従って通知の送り先を組み立てる。標準エラーと履歴には常に出す。"""
-    notifiers: list[Notifier] = [
-        ConsoleNotifier(),
-        HistoryNotifier(settings.data_dir / "notifications.jsonl"),
-    ]
+    notifiers: list[Notifier] = [ConsoleNotifier(), HistoryNotifier(settings.history_path)]
     config = settings.notify
     if config.desktop:
         notifiers.append(DesktopNotifier())
@@ -78,7 +78,12 @@ class AppModule(Module):
 
     def configure(self, binder: Binder) -> None:
         binder.bind(Settings, to=InstanceProvider(self.settings))
-        binder.bind(Repository, to=InstanceProvider(SqliteRepository(self.settings.db_path)))  # type: ignore[type-abstract]
+        s = self.settings
+        repository = FileRepository(
+            s.store_dir, s.local_dir, s.repo_root, committer=GitStoreCommitter(s.repo_root, s.store_dir)
+        )
+        binder.bind(Repository, to=InstanceProvider(repository))  # type: ignore[type-abstract]
+        binder.bind(PullRequests, to=GitHubPullRequests, scope=singleton)  # type: ignore[type-abstract]
         binder.bind(Workspace, to=GitWorkspace, scope=singleton)  # type: ignore[type-abstract]
         binder.bind(Notifier, to=InstanceProvider(build_notifier(self.settings)))  # type: ignore[type-abstract]
         binder.bind(ExecutorFactory, to=ConfiguredExecutorFactory, scope=singleton)  # type: ignore[type-abstract]
@@ -91,4 +96,4 @@ class AppModule(Module):
 
 
 def build_injector(settings: Settings | None = None) -> Injector:
-    return Injector([AppModule(settings or Settings.from_env())])
+    return Injector([AppModule(settings or Settings.discover())])

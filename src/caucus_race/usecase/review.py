@@ -15,9 +15,10 @@ from caucus_race.domain.status import (
     StoryStatus,
 )
 from caucus_race.port.planner import PlannerError
+from caucus_race.port.pull_request import PullRequests
 from caucus_race.port.repository import Repository
 from caucus_race.port.workspace import Workspace, WorkspaceError
-from caucus_race.settings import Settings
+from caucus_race.settings import STORE_DIRNAME, Settings
 from caucus_race.usecase.ai_planning import AIPlanningService
 from caucus_race.usecase.common import (
     latest_sprint,
@@ -107,12 +108,14 @@ class ReviewService:
         ai: AIPlanningService,
         workspace: Workspace,
         settings: Settings,
+        pulls: PullRequests,
     ) -> None:
+        self.pulls = pulls
         self.repo = repo
         self.workspace = workspace
         self.ai = ai
         self.backlog = backlog
-        self.report_dir = settings.data_dir / "reviews"
+        self.report_dir = settings.review_dir
 
     def _review_sprint(self, project: Project) -> Sprint:
         sprint = require_open_sprint(self.repo, project)
@@ -163,7 +166,8 @@ class ReviewService:
         if head is None:
             return ""
         try:
-            return self.workspace.diff_stat(project.repo_path, base, head)
+            # caucus-race の記録（sprint/）の変更は、成果物の変更の概要に含めない
+            return self.workspace.diff_stat(project.repo_path, base, head, exclude=STORE_DIRNAME)
         except WorkspaceError as e:
             logger.warning("差分を取得できませんでした: %s", e)
             return ""
@@ -227,6 +231,18 @@ class ReviewService:
             sprint.closed_at = now()
             self.repo.save(sprint)
             record(self.repo, Actor.HUMAN, sprint, "sprint.closed")
+        if project.approval == "pr" and sprint.branch is not None:
+            # 終了の記録（sprint/ の変更）をレビューの PR に載せる。失敗しても終了は取り消さない
+            try:
+                self.pulls.publish(
+                    project.repo_path,
+                    sprint.branch,
+                    project.base_branch,
+                    f"スプリント #{sprint.number}: {sprint.goal}",
+                    f"スプリント #{sprint.number} のレビューを完了しました。マージしてください。\n",
+                )
+            except (WorkspaceError, DomainError) as e:
+                logger.warning("スプリント用ブランチを push できませんでした: %s", e)
         return sprint
 
 

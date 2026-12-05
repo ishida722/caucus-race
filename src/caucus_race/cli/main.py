@@ -2,7 +2,7 @@ import logging
 import signal
 from functools import cache
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import typer
 from injector import Injector
@@ -17,7 +17,7 @@ from caucus_race.plan_job import PlanJobs, planning_lock, refine_story, run_plan
 from caucus_race.port.notifier import HumanActionRequired, Notifier
 from caucus_race.port.planner import PlannerError
 from caucus_race.port.repository import Repository
-from caucus_race.port.workspace import WorkspaceError
+from caucus_race.port.workspace import Workspace, WorkspaceError
 from caucus_race.runner import BackgroundRunner, RunLock
 from caucus_race.settings import Settings
 from caucus_race.usecase.ai_planning import AIPlanningService
@@ -82,6 +82,25 @@ def main() -> None:
         raise SystemExit(1) from e
 
 
+ProjectOpt = Annotated[
+    str | None,
+    typer.Option("--project", "-p", help="プロジェクト名（リポジトリにプロジェクトが 1 つなら省略できる）"),
+]
+
+
+def _project(name: str | None) -> str:
+    """操作の対象のプロジェクト名。省略されたら、このリポジトリのただ 1 つのプロジェクトを使う。"""
+    if name is not None:
+        return name
+    projects = repo().query(Project)
+    if not projects:
+        raise DomainError("このリポジトリにはプロジェクトがありません。caucus init で作成してください")
+    if len(projects) > 1:
+        names = ", ".join(p.name for p in projects)
+        raise DomainError(f"プロジェクトが複数あります（{names}）。--project で指定してください")
+    return projects[0].name
+
+
 def _story_line(story: Story) -> str:
     return f"{story.id:<7} [{story.status:<9}] {story.title}"
 
@@ -121,35 +140,61 @@ def _executor_config(
     return config
 
 
-@project_app.command("add")
-def project_add(
-    name: str,
-    repo_path: Annotated[Path, typer.Option("--repo", help="対象リポジトリのパス")],
+ApprovalOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--approval", help="計画の承認の方法（pr: 計画の PR をマージする / local: caucus sprint approve）"
+    ),
+]
+
+
+def _approval(value: str | None) -> Literal["pr", "local"] | None:
+    if value is None:
+        return None
+    if value not in ("pr", "local"):
+        raise DomainError("--approval には pr か local を指定してください")
+    return value  # type: ignore[return-value]
+
+
+@app.command("init")
+def init(
+    name: Annotated[
+        str | None, typer.Argument(help="プロジェクト名（既定はリポジトリのディレクトリ名）")
+    ] = None,
     description: Annotated[str, typer.Option("--description", "-d")] = "",
     base_branch: Annotated[str, typer.Option("--base")] = "main",
     max_stories: Annotated[int, typer.Option("--max-stories")] = 5,
+    approval: ApprovalOpt = "pr",
     executor: ExecutorOpt = "fake",
     workflow: WorkflowOpt = None,
     test_commands: TestCommandOpt = None,
     planner: PlannerOpt = "manual",
     model: ModelOpt = None,
 ) -> None:
-    """プロジェクトを登録する。"""
+    """このリポジトリでプロジェクトを始める。データは sprint/ に置き、コミットする。"""
+    settings = get(Settings)
+    root = settings.repo_root
+    store = settings.store_dir
+    if store.exists() and not (store / "README.md").exists() and not (store / "projects").is_dir():
+        raise DomainError(
+            f"{store} は別の用途で使われています。caucus-race はこのディレクトリにデータを置きます"
+        )
     project = get(ProjectService).register(
-        name,
-        repo_path.expanduser(),
+        name or root.name,
+        root,
         description=description,
         base_branch=base_branch,
         max_stories_per_sprint=max_stories,
         executor_config=_executor_config(executor, workflow, test_commands),
         planner_config=_planner_config(planner, model),
+        approval=_approval(approval) or "pr",
     )
-    typer.echo(f"{project.id} {project.name} を登録しました")
+    typer.echo(f"{project.name} を作成しました（{store}、承認の方法: {project.approval}）")
 
 
 @project_app.command("set")
 def project_set(
-    name: str,
+    name: ProjectOpt = None,
     description: Annotated[str | None, typer.Option("--description", "-d")] = None,
     base_branch: Annotated[str | None, typer.Option("--base")] = None,
     max_stories: Annotated[int | None, typer.Option("--max-stories")] = None,
@@ -158,10 +203,12 @@ def project_set(
     test_commands: TestCommandOpt = None,
     planner: PlannerOpt = None,
     model: ModelOpt = None,
+    approval: ApprovalOpt = None,
 ) -> None:
     """プロジェクトの設定を変更する。指定した項目だけを更新する。"""
     project = get(ProjectService).configure(
-        name,
+        _project(name),
+        approval=_approval(approval),
         description=description,
         base_branch=base_branch,
         max_stories_per_sprint=max_stories,
@@ -169,18 +216,18 @@ def project_set(
         planner_config=_planner_config(planner, model),
     )
     typer.echo(
-        f"{project.name} を更新しました: base={project.base_branch} "
+        f"{project.name} を更新しました: base={project.base_branch} approval={project.approval} "
         f"executor={project.executor_config} planner={project.planner_config}"
     )
 
 
 @project_app.command("list")
 def project_list() -> None:
-    """プロジェクトを一覧する。"""
+    """このリポジトリのプロジェクトを一覧する。"""
     for p in get(ProjectService).list_projects():
         sprint = latest_sprint(repo(), p)
         state = f"sprint #{sprint.number} {sprint.status}" if sprint else "スプリントなし"
-        typer.echo(f"{p.id:<7} {p.name:<20} {state:<24} {p.repo_path}")
+        typer.echo(f"{p.name:<20} {state:<24} 承認: {p.approval}")
 
 
 # --- story ---
@@ -188,14 +235,15 @@ def project_list() -> None:
 
 @story_app.command("add")
 def story_add(
-    project: str,
     title: str,
     description: Annotated[str, typer.Option("--description", "-d")] = "",
     criteria: Annotated[
         list[str] | None, typer.Option("--criteria", "-a", help="受け入れ条件（複数可）")
     ] = None,
+    project: ProjectOpt = None,
 ) -> None:
     """バックログにストーリーを追加する。"""
+    project = _project(project)
     story = get(BacklogService).add_story(
         project, title, description=description, acceptance_criteria=criteria or []
     )
@@ -203,8 +251,11 @@ def story_add(
 
 
 @story_app.command("list")
-def story_list(project: str) -> None:
+def story_list(
+    project: ProjectOpt = None,
+) -> None:
     """バックログを一覧する。"""
+    project = _project(project)
     for story in get(BacklogService).backlog(project):
         typer.echo(_story_line(story))
 
@@ -243,67 +294,89 @@ def story_show(story_id: str) -> None:
 
 
 @sprint_app.command("new")
-def sprint_new(project: str, goal: Annotated[str, typer.Option("--goal", "-g")]) -> None:
+def sprint_new(
+    goal: Annotated[str, typer.Option("--goal", "-g")],
+    project: ProjectOpt = None,
+) -> None:
     """スプリントを作成する（planning）。"""
+    project = _project(project)
     sprint = get(PlanningService).new_sprint(project, goal)
     typer.echo(f"スプリント #{sprint.number} を作成しました")
 
 
 @sprint_app.command("add")
-def sprint_add(project: str, story_ids: list[str]) -> None:
+def sprint_add(
+    story_ids: list[str],
+    project: ProjectOpt = None,
+) -> None:
     """バックログのストーリーをスプリントに追加する。"""
+    project = _project(project)
     for story_id in story_ids:
         get(PlanningService).add_story(project, story_id)
         typer.echo(f"{story_id} を追加しました")
 
 
 @sprint_app.command("remove")
-def sprint_remove(project: str, story_ids: list[str]) -> None:
+def sprint_remove(
+    story_ids: list[str],
+    project: ProjectOpt = None,
+) -> None:
     """ストーリーをスプリントから外し、バックログに戻す。"""
+    project = _project(project)
     for story_id in story_ids:
         get(PlanningService).remove_story(project, story_id)
         typer.echo(f"{story_id} をバックログに戻しました")
 
 
 @sprint_app.command("show")
-def sprint_show(project: str) -> None:
+def sprint_show(
+    project: ProjectOpt = None,
+) -> None:
     """進行中のスプリントを表示する。"""
+    project = _project(project)
     r = repo()
     sprint = require_open_sprint(r, project_by_name(r, project))
     stories = sprint_stories(r, sprint)
     typer.echo(f"スプリント #{sprint.number} [{sprint.status}] {sprint.goal}")
     if sprint.branch:
         typer.echo(f"ブランチ: {sprint.branch}")
+    if sprint.plan_branch:
+        typer.echo(f"計画用ブランチ: {sprint.plan_branch}")
     if sprint.plan_comment:
         typer.echo(f"差し戻しコメント: {sprint.plan_comment}")
     for story in stories:
         typer.echo(_story_line(story))
     spikes = open_spikes(r, stories)
     if spikes:
-        typer.echo(f"\n未解決のスパイク: {len(spikes)} 件（caucus spike list {project}）")
+        typer.echo(f"\n未解決のスパイク: {len(spikes)} 件（caucus spike list）")
 
 
 @sprint_app.command("approve")
 def sprint_approve(
-    project: str,
     start: Annotated[bool, typer.Option("--start", help="承認後、バックグラウンドで開始する")] = False,
+    project: ProjectOpt = None,
 ) -> None:
-    """スプリント計画を承認する。"""
+    """スプリント計画を承認する（承認の方法が local のプロジェクト。pr なら PR をマージする）。"""
+    project = _project(project)
     sprint = get(PlanningService).approve(project)
     typer.echo(f"スプリント #{sprint.number} を承認しました")
     if start:
-        sprint_start(project, detach=True)
+        sprint_start(detach=True, project=project)
 
 
 @sprint_app.command("reject")
-def sprint_reject(project: str, comment: Annotated[str, typer.Option("--comment", "-m")]) -> None:
+def sprint_reject(
+    comment: Annotated[str, typer.Option("--comment", "-m")],
+    project: ProjectOpt = None,
+) -> None:
     """スプリント計画を差し戻す。"""
+    project = _project(project)
     sprint = get(PlanningService).reject(project, comment)
     typer.echo(f"スプリント #{sprint.number} を差し戻しました")
 
 
 DetachOpt = Annotated[
-    bool, typer.Option("--detach", "-D", help="バックグラウンドで実行する（ログは CAUCUS_HOME/logs）")
+    bool, typer.Option("--detach", "-D", help="バックグラウンドで実行する（ログは <git-dir>/caucus/logs）")
 ]
 
 
@@ -354,8 +427,12 @@ def _run(project: str, detach: bool) -> None:
 
 
 @sprint_app.command("start")
-def sprint_start(project: str, detach: DetachOpt = False) -> None:
+def sprint_start(
+    detach: DetachOpt = False,
+    project: ProjectOpt = None,
+) -> None:
     """スプリントを開始し、ストーリーを順に実行する。"""
+    project = _project(project)
     _runner().ensure_not_running(project)
     sprint = get(SprintService).start(project)
     typer.echo(f"スプリント #{sprint.number} を開始しました（{sprint.branch}）")
@@ -363,8 +440,12 @@ def sprint_start(project: str, detach: DetachOpt = False) -> None:
 
 
 @sprint_app.command("resume")
-def sprint_resume(project: str, detach: DetachOpt = False) -> None:
+def sprint_resume(
+    detach: DetachOpt = False,
+    project: ProjectOpt = None,
+) -> None:
     """停止したスプリントの実行を再開する。"""
+    project = _project(project)
     _run(project, detach)
 
 
@@ -377,15 +458,22 @@ def sprint_run(
 
 
 @sprint_app.command("stop")
-def sprint_stop(project: str) -> None:
+def sprint_stop(
+    project: ProjectOpt = None,
+) -> None:
     """バックグラウンドで実行中のスプリントを止める。実行中だったストーリーは resume で再実行される。"""
+    project = _project(project)
     info = _runner().stop_run(project)
-    typer.echo(f"停止を指示しました（pid {info.pid}）。再開するには caucus sprint resume {project}")
+    typer.echo(f"停止を指示しました（pid {info.pid}）。再開するには caucus sprint resume")
 
 
 @sprint_app.command("logs")
-def sprint_logs(project: str, lines: Annotated[int, typer.Option("--lines", "-n")] = 40) -> None:
+def sprint_logs(
+    lines: Annotated[int, typer.Option("--lines", "-n")] = 40,
+    project: ProjectOpt = None,
+) -> None:
     """実行中（または直近）のスプリントのログの末尾を表示する。"""
+    project = _project(project)
     info = _lock(project).running()
     log_path = info.log_path if info and info.log_path else None
     if log_path is None:
@@ -429,8 +517,11 @@ def spike_add(
 
 
 @spike_app.command("list")
-def spike_list(project: str) -> None:
+def spike_list(
+    project: ProjectOpt = None,
+) -> None:
     """プロジェクトの未解決のスパイクを一覧する。"""
+    project = _project(project)
     r = repo()
     p = project_by_name(r, project)
     stories = r.query(Story, project_id=p.id)
@@ -470,13 +561,28 @@ def spike_answer(
 
 
 @plan_app.command("sprint")
-def plan_sprint(project: str) -> None:
+def plan_sprint(
+    project: ProjectOpt = None,
+) -> None:
     """AI にスプリント計画を作らせる。差し戻された計画があれば、コメントに従って作り直させる。"""
+    project = _project(project)
     typer.echo("AI が計画を作成しています...")
     with planning_lock(get(Settings).run_dir, project):
         sprint = get(AIPlanningService).plan(project)
     typer.echo(f"スプリント #{sprint.number} の計画を作成しました")
-    sprint_show(project)
+    sprint_show(project=project)
+
+
+@plan_app.command("submit")
+def plan_submit(project: ProjectOpt = None) -> None:
+    """計画を確定し、計画用ブランチを push して承認の PR を作る（既にあれば更新する）。
+
+    PR をマージすると承認になる。スパイクに回答した後も、このコマンドで PR を更新する。
+    """
+    project = _project(project)
+    sprint, url = get(PlanningService).submit(project)
+    typer.echo(f"スプリント #{sprint.number} の計画の PR: {url}")
+    typer.echo("マージ後、ベースブランチに切り替えて最新にし、caucus sprint start で開始します")
 
 
 @plan_app.command("run", hidden=True)
@@ -494,8 +600,11 @@ def plan_refine(story_id: str) -> None:
 
 
 @plan_app.command("feedback")
-def plan_feedback(project: str) -> None:
+def plan_feedback(
+    project: ProjectOpt = None,
+) -> None:
     """レビュー中のフィードバックを AI にストーリーへ変換させる。"""
+    project = _project(project)
     for story in get(AIPlanningService).convert_pending_feedback(project):
         typer.echo(_story_line(story))
 
@@ -512,34 +621,44 @@ def spike_drop(spike_id: str, reason: Annotated[str, typer.Option("--reason")] =
 
 @review_app.command("show")
 def review_show(
-    project: str,
     regenerate: Annotated[bool, typer.Option("--regenerate", help="確認手順を AI に書き直させる")] = False,
+    project: ProjectOpt = None,
 ) -> None:
     """レビュー資料を生成して表示する。AI プランナーが設定されていれば確認手順も載せる。"""
+    project = _project(project)
     path, text = get(ReviewService).report(project, regenerate_guide=regenerate)
     typer.echo(text)
     typer.echo(f"（保存先: {path}）")
 
 
 @review_app.command("done")
-def review_done(project: str) -> None:
+def review_done(
+    project: ProjectOpt = None,
+) -> None:
     """レビューを完了し、スプリントを終了する。"""
+    project = _project(project)
     sprint = get(ReviewService).close(project)
     typer.echo(f"スプリント #{sprint.number} を終了しました")
 
 
 @feedback_app.command("add")
 def feedback_add(
-    project: str, body: str, story_id: Annotated[str | None, typer.Option("--story")] = None
+    body: str,
+    story_id: Annotated[str | None, typer.Option("--story")] = None,
+    project: ProjectOpt = None,
 ) -> None:
     """レビューのフィードバックを登録する。"""
+    project = _project(project)
     feedback = get(ReviewService).add_feedback(project, body, story_id)
     typer.echo(f"{feedback.id} を登録しました")
 
 
 @feedback_app.command("list")
-def feedback_list(project: str) -> None:
+def feedback_list(
+    project: ProjectOpt = None,
+) -> None:
     """直近のスプリントのフィードバックを一覧する。"""
+    project = _project(project)
     r = repo()
     sprint = latest_sprint(r, project_by_name(r, project))
     for fb in r.query(Feedback, sprint_id=sprint.id) if sprint else []:
@@ -561,16 +680,22 @@ def feedback_convert(
 
 @retro_app.command("add")
 def retro_add(
-    project: str, body: str, author: Annotated[Author, typer.Option("--author")] = Author.HUMAN
+    body: str,
+    author: Annotated[Author, typer.Option("--author")] = Author.HUMAN,
+    project: ProjectOpt = None,
 ) -> None:
     """レトロ記録を追加する。"""
+    project = _project(project)
     note = get(RetroService).add(project, body, author)
     typer.echo(f"{note.id} を追加しました")
 
 
 @retro_app.command("list")
-def retro_list(project: str) -> None:
+def retro_list(
+    project: ProjectOpt = None,
+) -> None:
     """レトロ記録を一覧する。"""
+    project = _project(project)
     for note in get(RetroService).notes(project):
         typer.echo(f"{note.id:<6} ({note.author}) {note.body}")
 
@@ -580,7 +705,7 @@ def retro_list(project: str) -> None:
 
 @app.command("status")
 def status() -> None:
-    """全プロジェクトの状態と、人間の対応待ちを表示する。"""
+    """このリポジトリのプロジェクトの状態と、人間の対応待ちを表示する（今のブランチから見た状態）。"""
     r = repo()
     for p in r.query(Project):
         sprint = latest_sprint(r, p)
@@ -593,7 +718,10 @@ def status() -> None:
         if spikes:
             todo.append(f"スパイク回答 {len(spikes)} 件")
         if sprint.status == SprintStatus.PLANNING:
-            todo.append("計画の承認")
+            todo.append("計画の確定（caucus plan submit）" if p.approval == "pr" else "計画の承認")
+        if sprint.status == SprintStatus.APPROVED and p.approval == "pr":
+            on_plan_branch = get(Workspace).current_branch(p.repo_path) == sprint.plan_branch  # type: ignore[type-abstract]
+            todo.append("計画の PR のマージ（承認）" if on_plan_branch else "スプリントの開始")
         if sprint.status == SprintStatus.REVIEW:
             todo.append("スプリントレビュー")
         running = _lock(p.name).running()
@@ -611,7 +739,7 @@ def status() -> None:
 @app.command("notifications")
 def notifications(limit: Annotated[int, typer.Option("--limit", "-n")] = 20) -> None:
     """最近の通知を表示する。"""
-    history = HistoryNotifier(get(Settings).data_dir / "notifications.jsonl")
+    history = HistoryNotifier(get(Settings).history_path)
     for record in history.read(limit):
         typer.echo(f"{record['at'][:19]} [{record['kind']}] {record['project']}: {record['message']}")
 

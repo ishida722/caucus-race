@@ -207,6 +207,19 @@ class HumanTools:
             message=f"スプリント #{sprint.number} を承認しました。開始するには start_sprint を使う",
         )
 
+    def submit_plan(self, project: str) -> PlanDecisionResult:
+        self._ensure_not_planning(project)
+        sprint, url = self.planning.submit(project)
+        return PlanDecisionResult(
+            project=project,
+            sprint_number=sprint.number,
+            status=sprint.status,
+            message=(
+                f"スプリント #{sprint.number} の計画の PR を作成（更新）しました: {url}。"
+                "人間が PR をマージすると承認になる"
+            ),
+        )
+
     def reject_plan(self, project: str, comment: str) -> PlanDecisionResult:
         if not comment.strip():
             raise DomainError("差し戻しにはコメントが必要です")

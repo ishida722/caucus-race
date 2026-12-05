@@ -41,6 +41,8 @@ from caucus_race.port.planner import (
     convert_feedback_mechanically,
 )
 from caucus_race.port.repository import Repository
+from caucus_race.port.workspace import Workspace
+from caucus_race.usecase.branches import ensure_on_plan_branch, plan_branch
 from caucus_race.usecase.common import (
     latest_sprint,
     open_sprint,
@@ -54,7 +56,10 @@ logger = logging.getLogger(__name__)
 
 class AIPlanningService:
     @inject
-    def __init__(self, repo: Repository, planners: PlannerFactory, notifier: Notifier) -> None:
+    def __init__(
+        self, repo: Repository, planners: PlannerFactory, notifier: Notifier, workspace: Workspace
+    ) -> None:
+        self.workspace = workspace
         self.repo = repo
         self.planners = planners
         self.notifier = notifier
@@ -119,6 +124,15 @@ class AIPlanningService:
         current = open_sprint(self.repo, project)
         if current is not None and current.status != SprintStatus.PLANNING:
             raise DomainError(f"スプリント #{current.number}（{current.status}）が終了していません")
+        if current is not None:
+            ensure_on_plan_branch(self.workspace, project, current)
+        elif project.approval == "pr":
+            branch = self.workspace.current_branch(project.repo_path)
+            if branch != project.base_branch:
+                raise DomainError(
+                    f"スプリントの計画はベースブランチ（{project.base_branch}）で始めてください"
+                    f"（今は {branch}）"
+                )
         return project, current
 
     def plan(self, project_name: str) -> Sprint:
@@ -128,30 +142,35 @@ class AIPlanningService:
         planner = self.planners.for_project(project)
         draft = planner.create_sprint_plan(self._context(project, current))
 
-        with self.repo.transaction():
-            # プランナーの呼び出し（数分かかる）の間に、人間がスプリントを作成・承認・開始して
-            # いないか確かめ直す。
-            # 変わっていれば、人間の計画を AI の計画で置き換えない（R-3）
-            current = self._unchanged_sprint(project, current)
-            if current is None:
-                last = latest_sprint(self.repo, project)
+        # プランナーの呼び出し（数分かかる）の間に、人間がスプリントを作成・承認・開始して
+        # いないか確かめ直す。変わっていれば、人間の計画を AI の計画で置き換えない（R-3）
+        if current is None:
+            last = latest_sprint(self.repo, project)
+            number = (last.number + 1) if last else 1
+            with plan_branch(self.workspace, project, number) as branch, self.repo.transaction():
+                self._unchanged_sprint(project, None)
                 sprint = self.repo.add(
                     Sprint(
                         id=self.repo.next_id(Sprint),
                         project_id=project.id,
-                        number=(last.number + 1) if last else 1,
+                        number=number,
                         goal=draft.goal,
+                        plan_branch=branch,
                     )
                 )
                 record(self.repo, Actor.PLANNER, sprint, "sprint.created", goal=draft.goal)
-            else:
-                sprint = current
+                self._apply_plan(project, sprint, draft)
+                record(self.repo, Actor.PLANNER, sprint, "sprint.planned", rationale=draft.rationale)
+        else:
+            with self.repo.transaction():
+                sprint = self._unchanged_sprint(project, current)
+                assert sprint is not None
                 self._clear_plan(sprint)
                 sprint.goal = draft.goal
                 sprint.plan_comment = None
                 self.repo.save(sprint)
-            self._apply_plan(project, sprint, draft)
-            record(self.repo, Actor.PLANNER, sprint, "sprint.planned", rationale=draft.rationale)
+                self._apply_plan(project, sprint, draft)
+                record(self.repo, Actor.PLANNER, sprint, "sprint.planned", rationale=draft.rationale)
 
         open_count = len(
             [
