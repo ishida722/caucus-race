@@ -17,3 +17,17 @@
 - 状態の一覧は `caucus status`、ストーリーの詳細は `caucus story show <ID>` で見られます。
 - スプリント計画の承認は、計画用ブランチ（`sprint/<番号>-plan`）の PR をマージすることで行います。
 - スプリントの実装は、スプリント用ブランチ（`sprint/<番号>`）で行われます。
+
+## このディレクトリにないもの
+
+マシンごとの実行時の状態は、共有しないため git で追跡されない `.git/caucus/` に置いています。
+
+| 場所 | 内容 |
+|---|---|
+| `.git/caucus/logs/` | スプリントの実行・AI による計画の作成・ストーリーの見直しのログ |
+| `.git/caucus/run/` | 実行中のロック、計画の作成の状態 |
+| `.git/caucus/reviews/` | 生成したレビュー資料 |
+| `.git/caucus/notifications.jsonl` | 通知の履歴（`caucus notifications` で表示） |
+| `.git/caucus/events.jsonl` | 操作の記録 |
+
+git worktree を使っている場合は、作業ツリーごとの git ディレクトリ（`git rev-parse --absolute-git-dir` で確認できる）の下の `caucus/` になります。
