@@ -1,6 +1,6 @@
 """caucus-race の設定と、データの置き場所。
 
-- 共有するデータ（プロジェクト・スプリント・ストーリーなど）は、対象リポジトリの `.caucus/` に置き、
+- 共有するデータ（プロジェクト・スプリント・ストーリーなど）は、対象リポジトリの `sprint/` に置き、
   git で管理する（store_dir）
 - マシンごとの実行時の状態（ロック・ログ・計画ジョブ・通知の履歴・操作の記録）は、
   git で追跡されない `<git-dir>/caucus/` に置く（local_dir）
@@ -16,7 +16,7 @@ from typing import Any
 
 from caucus_race.domain.errors import DomainError
 
-STORE_DIRNAME = ".caucus"
+STORE_DIRNAME = "sprint"
 
 
 @dataclass(frozen=True)

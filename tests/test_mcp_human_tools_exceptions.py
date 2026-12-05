@@ -89,7 +89,7 @@ def test_XH1_start_sprint_while_running_raises_already_running_and_changes_nothi
         ),
         pytest.param("dirty", DomainError, r"未コミットの変更があるため開始できません", id="XH4-dirty-repo"),
         pytest.param(
-            "branch-exists", DomainError, r"ブランチ caucus/sprint-1 が既に存在します", id="XH5-branch-exists"
+            "branch-exists", DomainError, r"ブランチ sprint/1 が既に存在します", id="XH5-branch-exists"
         ),
     ],
 )
@@ -109,7 +109,7 @@ def test_XH2_5_start_sprint_rejected_by_start_conditions_changes_nothing(
     if setup == "dirty":
         (git_repo / "untracked.txt").write_text("未コミット", encoding="utf-8")
     if setup == "branch-exists":
-        git(git_repo, "branch", "caucus/sprint-1")
+        git(git_repo, "branch", "sprint/1")
     before = (sprint_state(env), story_statuses(env), branches(git_repo))
 
     with pytest.raises(error, match=message):
@@ -121,7 +121,7 @@ def test_XH2_5_start_sprint_rejected_by_start_conditions_changes_nothing(
 
 def lock_sprint_branch_ref(git_repo: Path, number: int = 1) -> None:
     """スプリント用ブランチの ref をロックファイルでふさぎ、ブランチの作成を git に失敗させる。"""
-    lock = git_repo / ".git" / "refs" / "heads" / "caucus" / f"sprint-{number}.lock"
+    lock = git_repo / ".git" / "refs" / "heads" / "sprint" / f"{number}.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
     lock.touch()
 

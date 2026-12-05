@@ -171,8 +171,14 @@ def init(
     planner: PlannerOpt = "manual",
     model: ModelOpt = None,
 ) -> None:
-    """このリポジトリでプロジェクトを始める。データは .caucus/ に置き、コミットする。"""
-    root = get(Settings).repo_root
+    """このリポジトリでプロジェクトを始める。データは sprint/ に置き、コミットする。"""
+    settings = get(Settings)
+    root = settings.repo_root
+    store = settings.store_dir
+    if store.exists() and not (store / "README.md").exists() and not (store / "projects").is_dir():
+        raise DomainError(
+            f"{store} は別の用途で使われています。caucus-race はこのディレクトリにデータを置きます"
+        )
     project = get(ProjectService).register(
         name or root.name,
         root,
@@ -183,7 +189,7 @@ def init(
         planner_config=_planner_config(planner, model),
         approval=_approval(approval) or "pr",
     )
-    typer.echo(f"{project.name} を作成しました（{root / '.caucus'}、承認の方法: {project.approval}）")
+    typer.echo(f"{project.name} を作成しました（{store}、承認の方法: {project.approval}）")
 
 
 @project_app.command("set")

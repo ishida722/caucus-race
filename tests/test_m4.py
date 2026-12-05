@@ -47,7 +47,7 @@ def test_settings_load_config_toml(tmp_path: Path, git_repo: Path, monkeypatch: 
     assert settings.notify == NotifyConfig(desktop=True, command=["notify-me"], slack_webhook_env="HOOK")
     # リポジトリの中のどこから実行しても、ルートと git ディレクトリを見つける
     assert settings.repo_root == git_repo.resolve()
-    assert settings.store_dir == git_repo.resolve() / ".caucus"
+    assert settings.store_dir == git_repo.resolve() / "sprint"
     assert settings.local_dir == (git_repo / ".git" / "caucus").resolve()
     monkeypatch.setenv("CAUCUS_CONFIG", str(tmp_path / "none.toml"))
     assert Settings.discover(git_repo).notify == NotifyConfig()
@@ -246,7 +246,7 @@ def test_review_report_includes_guide_and_diff(ai_app: tuple[AIApp, FakePlanner]
     assert "## 確認手順（AI が作成）" in text
     assert "1. uv run app" in text
     assert "## 変更の概要" in text and f".caucus-fake/{story.id}.md" in text
-    assert ".caucus/stories" not in text  # caucus-race の記録の変更は成果物の概要に含めない
+    assert "sprint/stories" not in text  # caucus-race の記録の変更は成果物の概要に含めない
     assert "1 / 1 件完了" in text
     assert planner.contexts[-1].current_plan is not None
 

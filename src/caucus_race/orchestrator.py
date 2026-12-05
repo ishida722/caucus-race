@@ -105,7 +105,7 @@ class Orchestrator:
         assert story.start_sha is not None
         self.workspace.commit_all(repo_path, self._commit_message(story, f"WIP {story.id}: {story.title}"))
         if self.workspace.head(repo_path) != story.start_sha:
-            wip = f"caucus/wip/{story.id}"
+            wip = f"sprint/wip/{story.id}"
             self.workspace.save_to_branch(repo_path, wip)
             story.wip_branch = wip
         self.workspace.reset_hard(repo_path, story.start_sha)
@@ -179,7 +179,7 @@ class Orchestrator:
 
         if result.status == "done":
             self.workspace.commit_all(repo_path, self._commit_message(story, f"{story.id}: {story.title}"))
-            # caucus-race の記録（.caucus/ だけの変更）のコミットは、ストーリーの成果に含めない
+            # caucus-race の記録（sprint/ だけの変更）のコミットは、ストーリーの成果に含めない
             story.commits = self.workspace.commits_between(
                 repo_path, story.start_sha, self.workspace.head(repo_path), exclude=STORE_DIRNAME
             )

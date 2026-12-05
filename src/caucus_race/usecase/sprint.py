@@ -15,7 +15,7 @@ from caucus_race.usecase.common import (
 
 
 def sprint_branch(sprint: Sprint) -> str:
-    return f"caucus/sprint-{sprint.number}"
+    return f"sprint/{sprint.number}"
 
 
 class SprintService:

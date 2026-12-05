@@ -2,7 +2,7 @@
 
 AI エージェントによるスプリント開発のオーケストレーター。人間の関与を「スプリント計画の承認（スパイクへの回答を含む）」と「スプリントレビュー」に限定し、実装・テストは che vuoi（`vuoi exec`）に任せる。
 
-スプリントのデータは開発対象のリポジトリの `.caucus/` に置き、git で管理する。メンバーとは、リポジトリを通じて共有する。計画の承認は、計画の PR をマージすることで行う。
+スプリントのデータは開発対象のリポジトリの `sprint/` に置き、git で管理する。メンバーとは、リポジトリを通じて共有する。計画の承認は、計画の PR をマージすることで行う。
 
 - 仕様: [docs/spec.md](docs/spec.md)
 - 設計: [docs/design.md](docs/design.md)
@@ -22,7 +22,7 @@ PR の作成には `gh`（GitHub CLI）を使う。
 
 | 置き場所 | 内容 |
 |---|---|
-| `<リポジトリ>/.caucus/` | プロジェクト・スプリント・ストーリー・タスク・スパイク・フィードバック・レトロ記録（JSON）。操作ごとにコミットされ、メンバーと共有する |
+| `<リポジトリ>/sprint/` | プロジェクト・スプリント・ストーリー・タスク・スパイク・フィードバック・レトロ記録（JSON）。操作ごとにコミットされ、メンバーと共有する |
 | `<リポジトリ>/.git/caucus/` | マシンごとの実行時の状態（実行中のロック・ログ・通知の履歴・操作の記録）。共有しない |
 | `~/.config/caucus/config.toml` | 個人の設定（通知の送り先）。環境変数 `CAUCUS_CONFIG` で変更できる |
 
@@ -33,14 +33,14 @@ PR の作成には `gh`（GitHub CLI）を使う。
 ```bash
 cd ~/projects/myapp
 
-# プロジェクトを作る（.caucus/ を作ってコミットする。計画の承認は PR のマージ）
+# プロジェクトを作る（sprint/ を作ってコミットする。計画の承認は PR のマージ）
 caucus init -d "記事管理アプリ" \
   --executor vuoi --workflow dev --test-command "uv run pytest" --planner claude
 
 # バックログにストーリーを積む
 caucus story add "一覧画面を作る" -a "一覧が新しい順に表示される"
 
-# AI にスプリントを計画させる（ベースブランチから caucus/plan-1 を切り、その上で計画する）
+# AI にスプリントを計画させる（ベースブランチから sprint/1-plan を切り、その上で計画する）
 caucus plan sprint
 
 # AI を使わずに人間が計画する場合
@@ -59,7 +59,7 @@ caucus plan submit
 
 # 人間: PR をレビューしてマージする（＝承認）
 
-# 実行する（ベースブランチの上で。caucus/sprint-1 を切り、ストーリーを順に vuoi に渡す）
+# 実行する（ベースブランチの上で。sprint/1 を切り、ストーリーを順に vuoi に渡す）
 git switch main && git pull
 caucus sprint start --detach   # バックグラウンドで実行。終わるとレビューの PR が作られる
 caucus sprint logs             # ログの末尾を表示

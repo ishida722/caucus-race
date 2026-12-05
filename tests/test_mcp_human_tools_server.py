@@ -92,7 +92,7 @@ def test_tools_called_through_mcp_reach_their_own_operation_with_all_arguments(e
     assert "新しい順" in out["answer"]["decision"]
     assert out["reject"]["status"] == SprintStatus.PLANNING
     assert out["approve"]["status"] == SprintStatus.APPROVED
-    assert (out["start"]["sprint_number"], out["start"]["branch"]) == (1, "caucus/sprint-1")
+    assert (out["start"]["sprint_number"], out["start"]["branch"]) == (1, "sprint/1")
     assert out["start"]["pid"] == env.spawn.pid and out["start"]["log_path"].endswith(".log")
     assert out["resume"]["pid"] == env.spawn.pid
     assert len(env.spawn.calls) == 3  # 見直し・開始・再開で 1 回ずつ起動した

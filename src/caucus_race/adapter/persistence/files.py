@@ -1,9 +1,9 @@
-"""対象リポジトリの `.caucus/` に、エンティティを 1 件 1 ファイルの JSON で保存するリポジトリ。
+"""対象リポジトリの `sprint/` に、エンティティを 1 件 1 ファイルの JSON で保存するリポジトリ。
 
 - 共有するデータ（プロジェクト・スプリント・ストーリー・タスク・スパイク・フィードバック・レトロ記録）は
-  `.caucus/<種類>/<id>.json` に置く。1 件 1 ファイルにして、メンバーが別々のブランチで別のストーリーを
+  `sprint/<種類>/<id>.json` に置く。1 件 1 ファイルにして、メンバーが別々のブランチで別のストーリーを
   編集しても衝突しにくくする
-- 一番外側のトランザクションを抜けたときに、変更をまとめてファイルに書き、`.caucus/` だけをコミットする
+- 一番外側のトランザクションを抜けたときに、変更をまとめてファイルに書き、`sprint/` だけをコミットする
   （1 回の操作が 1 コミットになる）。例外で抜けたときは何も書かない
 - トランザクションの途中では、まだ書いていない変更も読める
 - 操作の記録（Event）は共有せず、`<git-dir>/caucus/events.jsonl` に追記する（共有の履歴は git の履歴が担う）
@@ -14,6 +14,7 @@ import json
 import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -109,6 +110,8 @@ class FileRepository:
             tmp = path.with_name(f".{path.name}.tmp")
             tmp.write_text(content, encoding="utf-8")
             os.replace(tmp, path)
+        if pending.files:
+            self._ensure_readme()
         if pending.events:
             self.local_dir.mkdir(parents=True, exist_ok=True)
             with (self.local_dir / "events.jsonl").open("a", encoding="utf-8") as f:
@@ -116,6 +119,17 @@ class FileRepository:
                     f.write(event.model_dump_json() + "\n")
         if pending.files and self.committer is not None:
             self.committer(self._message(pending))
+
+    def _ensure_readme(self) -> None:
+        """このディレクトリが何かを、caucus-race を知らない人にも分かるよう説明を置く。"""
+        readme = self.store_dir / "README.md"
+        if not readme.exists():
+            text = (
+                resources.files("caucus_race.adapter.persistence")
+                .joinpath("store_readme.md")
+                .read_text("utf-8")
+            )
+            readme.write_text(text, encoding="utf-8")
 
     @staticmethod
     def _message(pending: _Pending) -> str:

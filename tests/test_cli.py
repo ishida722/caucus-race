@@ -57,15 +57,19 @@ def test_cli_stores_data_in_repository_and_commits_each_operation(git_repo: Path
     invoke("init", "demo")
     story = first_id(invoke("story", "add", "一覧画面"))
 
-    data = json.loads((git_repo / ".caucus" / "stories" / f"{story}.json").read_text())
+    data = json.loads((git_repo / "sprint" / "stories" / f"{story}.json").read_text())
     assert data["title"] == "一覧画面"
-    project_files = list((git_repo / ".caucus" / "projects").glob("*.json"))
+    project_files = list((git_repo / "sprint" / "projects").glob("*.json"))
     assert len(project_files) == 1
     project = json.loads(project_files[0].read_text())
     assert project["approval"] == "pr"  # caucus init の既定は PR での承認
     assert "repo_path" not in project  # マシンごとのパスは共有しない
     assert git(git_repo, "status", "--porcelain") == ""  # 操作ごとにコミット済み
     assert git(git_repo, "log", "-1", "--format=%s").startswith(f"caucus: story.added {story}")
+    # このソフトを知らない人にも、何のディレクトリか分かる説明を置く
+    readme = git_repo / "sprint" / "README.md"
+    assert "スプリントの記録" in readme.read_text()
+    assert git(git_repo, "ls-files", "sprint/README.md") == "sprint/README.md"
     # 実行時の状態は git で追跡しない場所に置く
     assert (git_repo / ".git" / "caucus" / "events.jsonl").exists()
 
@@ -106,7 +110,7 @@ def test_cli_walkthrough_with_pr_approval(
     invoke("init", "demo")
     story = first_id(invoke("story", "add", "一覧画面"))
     invoke("sprint", "new", "--goal", "一覧が見られる")
-    assert git(git_repo, "rev-parse", "--abbrev-ref", "HEAD") == "caucus/plan-1"
+    assert git(git_repo, "rev-parse", "--abbrev-ref", "HEAD") == "sprint/1-plan"
     invoke("sprint", "add", story)
     spike = first_id(invoke("spike", "add", story, "並び順は？"))
     assert "計画の確定（caucus plan submit）" in invoke("status")
@@ -116,7 +120,7 @@ def test_cli_walkthrough_with_pr_approval(
     assert "PR のマージ" in str(result.exception)
 
     output = invoke("plan", "submit")
-    assert "https://example.com/pull/caucus/plan-1" in output
+    assert "https://example.com/pull/sprint/1-plan" in output
     assert pulls.published[-1].base == "main"
     assert "未解決のスパイク" in pulls.published[-1].body
     assert "計画の PR のマージ（承認）" in invoke("status")
@@ -132,11 +136,19 @@ def test_cli_walkthrough_with_pr_approval(
 
     # 人間が PR をマージする（ここではローカルでマージする）
     git(git_repo, "switch", "main")
-    git(git_repo, "merge", "--no-ff", "-m", "Merge plan", "caucus/plan-1")
+    git(git_repo, "merge", "--no-ff", "-m", "Merge plan", "sprint/1-plan")
     assert "スプリントの開始" in invoke("status")
 
     assert "review" in invoke("sprint", "start")
-    assert git(git_repo, "rev-parse", "--abbrev-ref", "HEAD") == "caucus/sprint-1"
+    assert git(git_repo, "rev-parse", "--abbrev-ref", "HEAD") == "sprint/1"
     # レビューの PR が作られる
-    assert pulls.published[-1].branch == "caucus/sprint-1"
+    assert pulls.published[-1].branch == "sprint/1"
     assert "レビュー" in pulls.published[-1].body
+
+
+def test_cli_init_refuses_sprint_directory_used_for_something_else(git_repo: Path) -> None:
+    (git_repo / "sprint").mkdir()
+    (git_repo / "sprint" / "planning.py").write_text("# アプリのコード\n")
+    result = runner.invoke(cli.app, ["init", "demo"])
+    assert result.exit_code != 0
+    assert "別の用途で使われています" in str(result.exception)

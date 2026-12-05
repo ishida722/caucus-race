@@ -19,7 +19,7 @@
             │                                                     │
             ▼                                                     ▼
   対象リポジトリ                                          che vuoi（vuoi exec）
-   ├─ .caucus/（共有するデータ。git で管理）
+   ├─ sprint/（共有するデータ。git で管理）
    └─ .git/caucus/（マシンごとの実行時の状態）
 ```
 
@@ -34,7 +34,7 @@
 | 言語 | Python（実装時点の最新安定版） | che vuoi と揃える |
 | パッケージ管理 | uv（src レイアウト） | |
 | CLI | Typer | |
-| 永続化 | 対象リポジトリの `.caucus/` に JSON（1 件 1 ファイル） | メンバーと git で共有するため（§7） |
+| 永続化 | 対象リポジトリの `sprint/` に JSON（1 件 1 ファイル） | メンバーと git で共有するため（§7） |
 | モデル | Pydantic v2 | AI の出力（JSON）の検証にも使う |
 | DI | injector | |
 | テスト | pytest | 実行器・プランナーは偽実装で差し替える |
@@ -45,7 +45,7 @@
 
 ### 2.1 エンティティ
 
-ID は種別の接頭辞と 6 文字のランダムな文字列（`ST-k7m2qx`、`SP-3fw9ab` など。見間違えやすい文字は使わない）。メンバーが別々のブランチで起票しても重複しないように、連番にはしない。スプリントの番号（`number`）だけは連番で、`caucus/sprint-<n>` などのブランチ名に使う。
+ID は種別の接頭辞と 6 文字のランダムな文字列（`ST-k7m2qx`、`SP-3fw9ab` など。見間違えやすい文字は使わない）。メンバーが別々のブランチで起票しても重複しないように、連番にはしない。スプリントの番号（`number`）だけは連番で、`sprint/<n>` などのブランチ名に使う。
 
 **Project**
 
@@ -171,7 +171,7 @@ ID は種別の接頭辞と 6 文字のランダムな文字列（`ST-k7m2qx`、
 
 | 遷移 | 操作 | 実行者 | 条件 |
 |---|---|---|---|
-| (new) → planning | `plan` / `sprint new` | AI / 人間 | アクティブなスプリントがない。承認の方法が pr なら、ベースブランチから計画用ブランチ `caucus/plan-<n>` を切って移る |
+| (new) → planning | `plan` / `sprint new` | AI / 人間 | アクティブなスプリントがない。承認の方法が pr なら、ベースブランチから計画用ブランチ `sprint/<n>-plan` を切って移る |
 | planning → approved | local: `sprint approve` / pr: `plan submit` | 人間 / エージェント | ストーリーが 1 件以上ある。pr では計画用ブランチを push して PR を作る（承認を依頼した状態） |
 | approved → planning | `sprint reject` / 計画変更 | 人間 | pr では計画用ブランチの上でだけ（マージ後は変更できない） |
 | approved → active | `sprint start` | 人間 or system | R-2。pr ではベースブランチの上で（＝計画の PR がマージされている） |
@@ -383,10 +383,10 @@ class Workspace(Protocol):
 
 | 時点 | 処理 |
 |---|---|
-| スプリント開始 | 作業ツリーがクリーンか確認 → `caucus/sprint-<n>` をベースブランチから作成して checkout。ブランチ名を `Sprint.branch` に保存 |
+| スプリント開始 | 作業ツリーがクリーンか確認 → `sprint/<n>` をベースブランチから作成して checkout。ブランチ名を `Sprint.branch` に保存 |
 | ストーリー実行前 | スプリント用ブランチを checkout。HEAD を `Story.start_sha` に保存 |
 | 実行後（done） | 未コミットの変更があれば `<story_id>: <title>` でコミット。`start_sha..HEAD` のコミットを `Story.commits` に記録 |
-| 実行後（failed / suspended） | 未コミットの変更があれば WIP コミット → HEAD を `caucus/wip/<story_id>` に保存 → `start_sha` に reset |
+| 実行後（failed / suspended） | 未コミットの変更があれば WIP コミット → HEAD を `sprint/wip/<story_id>` に保存 → `start_sha` に reset |
 | 再開時に running が残っていた | 上の failed と同じ手順で退避・reset してから再実行 |
 
 コミットの author は利用者の git 設定を使い、メッセージに `Caucus-Story: <story_id>` トレーラーを付ける。
@@ -397,7 +397,7 @@ class Workspace(Protocol):
 
 ```
 <リポジトリ>/
-  .caucus/                    # 共有するデータ（コミットする）
+  sprint/                    # 共有するデータ（コミットする）
     projects/<id>.json
     sprints/<id>.json
     stories/<id>.json
@@ -414,16 +414,16 @@ class Workspace(Protocol):
 ```
 
 - **FileRepository**（`adapter/persistence/files.py`）: エンティティを 1 件 1 ファイルの JSON（キーを並べ替え、インデント付き）で保存する。1 件 1 ファイルにして、メンバーが別々のストーリーを編集しても衝突しにくくする。
-- **トランザクション:** 一番外側のトランザクションを抜けたときに、変更をまとめて書き（一時ファイルから置き換え）、`.caucus/` だけをコミットする（`GitStoreCommitter`）。例外で抜けたら何も書かない。トランザクションの途中では、まだ書いていない変更も読める。コミットメッセージは、その操作の Event から作る（例: `caucus: story.added ST-k7m2qx`）。利用者のコミットフックは実行しない。
+- **トランザクション:** 一番外側のトランザクションを抜けたときに、変更をまとめて書き（一時ファイルから置き換え）、`sprint/` だけをコミットする（`GitStoreCommitter`）。例外で抜けたら何も書かない。トランザクションの途中では、まだ書いていない変更も読める。コミットメッセージは、その操作の Event から作る（例: `caucus: story.added ST-k7m2qx`）。利用者のコミットフックは実行しない。
 - **ブランチとの関係:** データは常にファイルから読む（キャッシュしない）。ブランチを切り替えると、そのブランチのデータが見える。スプリントの実行中の記録（ストーリーの状態・結果）はスプリント用ブランチにコミットされ、レビューの PR に含まれる。
 - **共有しないもの:** `Project.repo_path`（マシンごとに異なる）はファイルに書かず、読み込むときに設定する。Event はコミットせず `events.jsonl` に追記する（共有の履歴は git の履歴が担う）。
-- **ストーリーのコミット:** ストーリーの成果のコミット（`Story.commits`）と、レビュー資料の差分の統計からは、`.caucus/` だけを変えたコミット・変更を除く。
+- **ストーリーのコミット:** ストーリーの成果のコミット（`Story.commits`）と、レビュー資料の差分の統計からは、`sprint/` だけを変えたコミット・変更を除く。
 
 ## 7.1 設定
 
 | 置き場所 | 内容 |
 |---|---|
-| `.caucus/projects/<id>.json` | プロジェクトの設定（ベースブランチ・承認の方法・実行器・プランナーなど）。メンバーと共有する |
+| `sprint/projects/<id>.json` | プロジェクトの設定（ベースブランチ・承認の方法・実行器・プランナーなど）。メンバーと共有する |
 | `~/.config/caucus/config.toml`（環境変数 `CAUCUS_CONFIG` で変更） | 個人の設定（通知の送り先 `[notify]`） |
 
 CLI と MCP サーバーは、カレントディレクトリを含む git リポジトリを対象にする（`git rev-parse --show-toplevel`）。
@@ -434,7 +434,7 @@ CLI と MCP サーバーは、カレントディレクトリを含む git リポ
 
 - スプリントゴール、ブランチ、完了したストーリーの件数
 - 確認手順（AI が作成）: AI プランナーが設定されていれば、リポジトリと各ストーリーの結果を読んで、成果物を操作して確認する手順を書かせる。初回に作成してスプリントに保存し、以降は使い回す（`--regenerate` で作り直す）
-- 変更の概要: ベースブランチとスプリント用ブランチの `git diff --stat`（`.caucus/` の変更は除く）
+- 変更の概要: ベースブランチとスプリント用ブランチの `git diff --stat`（`sprint/` の変更は除く）
 - ストーリーごとの結果: 状態、受け入れ条件（チェックリスト）、要約、中断理由・エラー、実行ログの場所、コミットと差分の統計、退避ブランチ、未解決のスパイク
 - 実行器が挙げた範囲外の課題
 
@@ -451,7 +451,7 @@ caucus-race/
 │   ├── usecase/         # planning.py, sprint.py, review.py, retro.py
 │   ├── port/            # repository.py, planner.py, executor.py, notifier.py
 │   ├── adapter/
-│   │   ├── persistence/ # files.py（.caucus/ の JSON）, git_commit.py
+│   │   ├── persistence/ # files.py（sprint/ の JSON）, git_commit.py
 │   │   ├── vcs/         # github.py（push と gh pr create）, fake.py
 │   │   ├── planner/     # claude.py, fake.py
 │   │   ├── executor/    # vuoi.py, fake.py
@@ -470,5 +470,5 @@ caucus-race/
 | M2（実装済み・実際の vuoi での確認待ち） | オーケストレーターと VuoiExecutor | 実リポジトリでストーリーが vuoi により実装される |
 | M3（実装済み・実際の claude での確認待ち） | ClaudePlanner（計画作成・スパイク抽出・フィードバック変換） | 人間の操作が承認・回答・レビューだけになる |
 | M4（実装済み） | 通知・レビュー資料・複数プロジェクトの並行実行 | 実行をバックグラウンドに任せ、対応待ちを通知で受け取れる |
-| M5（実装済み） | データをリポジトリの `.caucus/` に移し、計画の承認を PR のマージにする | スプリントの内容をメンバーと git で共有できる |
+| M5（実装済み） | データをリポジトリの `sprint/` に移し、計画の承認を PR のマージにする | スプリントの内容をメンバーと git で共有できる |
 | 以降 | レトロの活用、Web UI、ストーリーの並列実行 | |

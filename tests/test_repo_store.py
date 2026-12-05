@@ -1,4 +1,4 @@
-"""データをリポジトリの .caucus/ に置く仕組みと、PR のマージによる計画の承認のテスト。"""
+"""データをリポジトリの sprint/ に置く仕組みと、PR のマージによる計画の承認のテスト。"""
 
 import json
 import re
@@ -35,10 +35,10 @@ def commit_count(repo: Path) -> int:
 @pytest.fixture
 def store(git_repo: Path, tmp_path: Path) -> FileRepository:
     return FileRepository(
-        git_repo / ".caucus",
+        git_repo / "sprint",
         tmp_path / "local",
         git_repo,
-        committer=GitStoreCommitter(git_repo, git_repo / ".caucus"),
+        committer=GitStoreCommitter(git_repo, git_repo / "sprint"),
     )
 
 
@@ -70,11 +70,11 @@ def test_each_transaction_is_one_commit_of_store_files_only(store: FileRepositor
 
     assert commit_count(git_repo) == before + 1
     changed = git(git_repo, "show", "--name-only", "--format=", "HEAD").splitlines()
-    assert all(path.startswith(".caucus/stories/") for path in changed) and len(changed) == 2
+    assert all(path.startswith("sprint/stories/") for path in changed) and len(changed) == 2
     assert git(git_repo, "status", "--porcelain") == "?? work.py"
     # 操作の記録は共有しない（コミットせず、ローカルに追記する）
     assert len(store.query(Event)) == 2
-    assert not (git_repo / ".caucus" / "events.jsonl").exists()
+    assert not (git_repo / "sprint" / "events.jsonl").exists()
 
 
 def test_transaction_reads_its_own_writes_and_discards_on_error(
@@ -89,14 +89,14 @@ def test_transaction_reads_its_own_writes_and_discards_on_error(
         raise RuntimeError("中断")
     assert store.query(Story) == []
     assert commit_count(git_repo) == before
-    assert not (git_repo / ".caucus" / "stories").exists()
+    assert not (git_repo / "sprint" / "stories").exists()
 
 
 def test_files_are_json_and_machine_specific_path_is_not_stored(
     store: FileRepository, git_repo: Path
 ) -> None:
     p = project(store, git_repo)
-    data = json.loads((git_repo / ".caucus" / "projects" / f"{p.id}.json").read_text())
+    data = json.loads((git_repo / "sprint" / "projects" / f"{p.id}.json").read_text())
     assert data["name"] == P and "repo_path" not in data
     # 読み込むときに、このマシンのパスを設定する
     assert store.get(Project, p.id).repo_path == git_repo
@@ -164,7 +164,7 @@ def branch(repo: Path) -> str:
 def merge_plan(repo: Path, number: int = 1) -> None:
     """人間が計画の PR をマージする代わりに、ローカルでマージする。"""
     git(repo, "switch", "main")
-    git(repo, "merge", "--no-ff", "-m", "Merge plan", f"caucus/plan-{number}")
+    git(repo, "merge", "--no-ff", "-m", "Merge plan", f"sprint/{number}-plan")
 
 
 def test_pr_flow_plans_on_branch_and_starts_after_merge(
@@ -172,7 +172,7 @@ def test_pr_flow_plans_on_branch_and_starts_after_merge(
 ) -> None:
     story = app.backlog.add_story(P, "一覧画面")
     sprint = app.planning.new_sprint(P, "一覧が見られる")
-    assert (sprint.plan_branch, branch(git_repo)) == ("caucus/plan-1", "caucus/plan-1")
+    assert (sprint.plan_branch, branch(git_repo)) == ("sprint/1-plan", "sprint/1-plan")
     app.planning.add_story(P, story.id)
 
     with pytest.raises(DomainError, match="PR のマージ"):
@@ -180,8 +180,8 @@ def test_pr_flow_plans_on_branch_and_starts_after_merge(
 
     submitted, url = app.planning.submit(P)
     assert submitted.status == SprintStatus.APPROVED
-    assert url.endswith("caucus/plan-1")
-    assert (pulls.published[-1].branch, pulls.published[-1].base) == ("caucus/plan-1", "main")
+    assert url.endswith("sprint/1-plan")
+    assert (pulls.published[-1].branch, pulls.published[-1].base) == ("sprint/1-plan", "main")
     assert "一覧画面" in pulls.published[-1].body
 
     # マージ前（計画用ブランチの上）は開始できない
@@ -190,19 +190,19 @@ def test_pr_flow_plans_on_branch_and_starts_after_merge(
     # マージ前のベースブランチには、計画そのものが見えない
     git(git_repo, "switch", "main")
     assert app.repo.query(Sprint) == []
-    git(git_repo, "switch", "caucus/plan-1")
+    git(git_repo, "switch", "sprint/1-plan")
 
     merge_plan(git_repo)
     # 承認後（ベースブランチの上）は計画を変更できない
-    with pytest.raises(InvalidTransitionError, match="caucus/plan-1 ブランチで変更"):
+    with pytest.raises(InvalidTransitionError, match="sprint/1-plan ブランチで変更"):
         app.planning.reject(P, "やっぱり変えたい")
 
     sprint = app.start_and_run()
     assert sprint.status == SprintStatus.REVIEW
-    assert pulls.published[-1].branch == "caucus/sprint-1"
+    assert pulls.published[-1].branch == "sprint/1"
 
     app.review.close(P)
-    assert pulls.published[-1].branch == "caucus/sprint-1"  # 終了の記録もレビューの PR に載せる
+    assert pulls.published[-1].branch == "sprint/1"  # 終了の記録もレビューの PR に載せる
     assert app.repo.get(Sprint, sprint.id).status == SprintStatus.CLOSED
 
 
@@ -220,14 +220,14 @@ def test_pr_flow_ai_plan_failure_leaves_no_branch(app: PrApp, git_repo: Path, pl
     with pytest.raises(PlannerError):
         app.ai.plan(P)
     assert branch(git_repo) == "main"
-    assert "caucus/plan-1" not in git(git_repo, "branch", "--format=%(refname:short)").split()
+    assert "sprint/1-plan" not in git(git_repo, "branch", "--format=%(refname:short)").split()
     assert app.repo.query(Sprint) == []
 
     # やり直せる
     story = app.backlog.add_story(P, "A")
     planner.plans.append(SprintPlanDraft(goal="g", stories=[PlannedStoryDraft(story_id=story.id, title="")]))
     sprint = app.ai.plan(P)
-    assert (sprint.plan_branch, branch(git_repo)) == ("caucus/plan-1", "caucus/plan-1")
+    assert (sprint.plan_branch, branch(git_repo)) == ("sprint/1-plan", "sprint/1-plan")
 
 
 def test_pr_flow_review_pr_failure_does_not_stop_the_sprint(

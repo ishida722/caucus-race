@@ -355,7 +355,7 @@ def test_start_sprint_launches_runner_and_returns_without_running_stories(env: E
     assert argv == runner_argv(P, log_path)
     assert (result.sprint_number, result.branch, result.pid, result.log_path) == (
         1,
-        "caucus/sprint-1",
+        "sprint/1",
         env.spawn.pid,
         str(log_path),
     )

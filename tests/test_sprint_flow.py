@@ -89,8 +89,8 @@ def test_full_flow(app: App, git_repo: Path, executor: FakeExecutor, notifier: R
 
     sprint = app.start_and_run()
     assert sprint.status == SprintStatus.REVIEW
-    assert sprint.branch == "caucus/sprint-1"
-    assert git(git_repo, "rev-parse", "--abbrev-ref", "HEAD") == "caucus/sprint-1"
+    assert sprint.branch == "sprint/1"
+    assert git(git_repo, "rev-parse", "--abbrev-ref", "HEAD") == "sprint/1"
     assert [b.story_id for b in executor.calls] == [s1.id, s2.id]
     assert executor.calls[0].decisions == ["ページングは必要か → 必要。20 件ずつ"]
     assert executor.calls[0].tasks == ["API を作る"]
@@ -135,7 +135,7 @@ def test_blocked_story_is_suspended_and_changes_are_preserved(
     assert sprint.status == SprintStatus.REVIEW
     story = app.story(s1.id)
     assert story.status == StoryStatus.SUSPENDED
-    assert story.wip_branch == f"caucus/wip/{s1.id}"
+    assert story.wip_branch == f"sprint/wip/{s1.id}"
     assert "half.txt" in git(git_repo, "ls-tree", "--name-only", story.wip_branch)
     assert not (git_repo / "half.txt").exists()  # スプリント用ブランチには持ち込まない
     assert app.story(s2.id).status == StoryStatus.DONE  # 他のストーリーは続行
@@ -207,7 +207,7 @@ def test_resume_recovers_story_left_running(app: App, git_repo: Path, executor: 
     assert app.orchestrator.run(sprint.id).status == SprintStatus.REVIEW
     story = app.story(s1.id)
     assert story.status == StoryStatus.DONE
-    assert story.wip_branch == f"caucus/wip/{s1.id}"
+    assert story.wip_branch == f"sprint/wip/{s1.id}"
     assert not (git_repo / "crash.txt").exists()
     assert len(executor.calls) == 1
 

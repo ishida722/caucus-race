@@ -166,7 +166,7 @@ class ReviewService:
         if head is None:
             return ""
         try:
-            # caucus-race の記録（.caucus/）の変更は、成果物の変更の概要に含めない
+            # caucus-race の記録（sprint/）の変更は、成果物の変更の概要に含めない
             return self.workspace.diff_stat(project.repo_path, base, head, exclude=STORE_DIRNAME)
         except WorkspaceError as e:
             logger.warning("差分を取得できませんでした: %s", e)
@@ -232,7 +232,7 @@ class ReviewService:
             self.repo.save(sprint)
             record(self.repo, Actor.HUMAN, sprint, "sprint.closed")
         if project.approval == "pr" and sprint.branch is not None:
-            # 終了の記録（.caucus/ の変更）をレビューの PR に載せる。失敗しても終了は取り消さない
+            # 終了の記録（sprint/ の変更）をレビューの PR に載せる。失敗しても終了は取り消さない
             try:
                 self.pulls.publish(
                     project.repo_path,

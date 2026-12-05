@@ -1,4 +1,4 @@
-"""`.caucus/` の変更をコミットする。"""
+"""`sprint/` の変更をコミットする。"""
 
 import subprocess
 from pathlib import Path
@@ -7,7 +7,7 @@ from caucus_race.port.workspace import WorkspaceError
 
 
 class GitStoreCommitter:
-    """`.caucus/` 配下の変更だけをコミットする。作業ツリーの他の変更（実装中のコードなど）には触れない。
+    """`sprint/` 配下の変更だけをコミットする。作業ツリーの他の変更（実装中のコードなど）には触れない。
 
     caucus-race のデータの記録なので、利用者のリポジトリのコミットフック（lint など）は実行しない。
     """

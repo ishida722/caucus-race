@@ -1,6 +1,6 @@
 """承認の方法が pr のプロジェクトで、計画を作るブランチを扱う。
 
-- 計画（.caucus/ の変更）はベースブランチから切った `caucus/plan-<n>` で作り、PR を出す
+- 計画（sprint/ の変更）はベースブランチから切った `sprint/<n>-plan` で作り、PR を出す
 - PR がマージされ、ベースブランチにスプリントが現れたことが承認になる
 - マージ後にベースブランチで計画を変更させない（承認後の変更は、計画用ブランチで差し戻してから行う）
 """
@@ -14,7 +14,7 @@ from caucus_race.port.workspace import Workspace
 
 
 def plan_branch_name(number: int) -> str:
-    return f"caucus/plan-{number}"
+    return f"sprint/{number}-plan"
 
 
 @contextmanager
