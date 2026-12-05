@@ -758,9 +758,10 @@ def test_combo_detached_plan_process_receives_non_ascii_project_name(
     AI プランナー未設定のプロジェクトで「そのプロジェクトのプランナーのエラー」が書かれることで確かめる。
     """
     name = "記事 アプリ"
-    home = tmp_path / "home"
-    monkeypatch.setenv("CAUCUS_HOME", str(home))
-    settings = Settings(data_dir=home)
+    home = git_repo / ".git" / "caucus"
+    monkeypatch.chdir(git_repo)  # 別プロセスの計画ジョブは、カレントのリポジトリのデータを使う
+    monkeypatch.setenv("CAUCUS_CONFIG", str(tmp_path / "no-config.toml"))
+    settings = Settings(repo_root=git_repo, local_dir=home)
     Injector([AppModule(settings)]).get(ProjectService).register(name, git_repo)
     jobs = PlanJobs(settings.run_dir, settings.log_dir, launch_detached)
 
@@ -1183,22 +1184,25 @@ def test_exception_rule_violation_is_reported_and_changes_nothing(
 @pytest.mark.parametrize(
     "call",
     [
-        pytest.param(lambda t: t.add_story("nope", "x"), id="add_story"),
-        pytest.param(lambda t: t.create_sprint("nope", "x"), id="create_sprint"),
-        pytest.param(lambda t: t.add_story_to_sprint("nope", "ST-1"), id="add_story_to_sprint"),
-        pytest.param(lambda t: t.remove_story_from_sprint("nope", "ST-1"), id="remove_story_from_sprint"),
-        pytest.param(lambda t: t.plan_sprint("nope"), id="plan_sprint"),
-        pytest.param(lambda t: t.get_plan_status("nope"), id="get_plan_status"),
+        pytest.param(lambda t, sid: t.add_story("nope", "x"), id="add_story"),
+        pytest.param(lambda t, sid: t.create_sprint("nope", "x"), id="create_sprint"),
+        pytest.param(lambda t, sid: t.add_story_to_sprint("nope", sid), id="add_story_to_sprint"),
+        pytest.param(lambda t, sid: t.remove_story_from_sprint("nope", sid), id="remove_story_from_sprint"),
+        pytest.param(lambda t, sid: t.plan_sprint("nope"), id="plan_sprint"),
+        pytest.param(lambda t, sid: t.get_plan_status("nope"), id="get_plan_status"),
     ],
 )
-def test_exception_missing_project_is_not_found(env: Env, call: Callable[[PlanningTools], object]) -> None:
+def test_exception_missing_project_is_not_found(
+    env: Env, call: Callable[[PlanningTools, str], object]
+) -> None:
     """X11, X19: 存在しないプロジェクトを指定したとき、そのプロジェクト名を含む NotFoundError になり、
     ストーリーもスプリントも増えないこと。"""
-    put_sprint_in(env, "planning")  # ST-1 を planning のスプリントに入れておく
+    story = put_sprint_in(env, "planning")  # ストーリーを planning のスプリントに入れておく
+    assert story is not None
     before = (story_snapshot(env), len(env.repo.query(Sprint)))
 
     with pytest.raises(NotFoundError, match="プロジェクト nope が見つかりません"):
-        call(env.tools)
+        call(env.tools, story)
 
     assert (story_snapshot(env), len(env.repo.query(Sprint))) == before
     assert env.jobs.status("nope") is None
@@ -1417,24 +1421,25 @@ def test_exception_cli_plan_run_exits_with_1_on_failure(
 
     from caucus_race.cli import main as cli
 
-    home = tmp_path / "home"
-    monkeypatch.setenv("CAUCUS_HOME", str(home))
+    home = git_repo / ".git" / "caucus"
+    monkeypatch.chdir(git_repo)
+    monkeypatch.setenv("CAUCUS_CONFIG", str(tmp_path / "no-config.toml"))
     cli.container.cache_clear()
     try:
         runner = CliRunner()
         if register:
-            added = runner.invoke(cli.app, ["project", "add", project, "--repo", str(git_repo)])
+            added = runner.invoke(cli.app, ["init", project, "--approval", "local"])
             assert added.exit_code == 0
 
         result = runner.invoke(cli.app, ["plan", "run", project])
 
         assert result.exit_code == 1
-        settings = Settings(data_dir=home)
+        settings = Settings(repo_root=git_repo, local_dir=home)
         state = PlanJobs(settings.run_dir, settings.log_dir).status(project)
         assert state is not None and state.status == "failed"
         assert reason in (state.error or "")
     finally:
-        cli.container.cache_clear()  # 失敗しても、この CAUCUS_HOME の container を後続に残さない
+        cli.container.cache_clear()  # 失敗しても、このリポジトリの container を後続に残さない
 
 
 @pytest.mark.parametrize(
@@ -2007,9 +2012,10 @@ def test_repro_detached_plan_process_accepts_project_name_starting_with_dash(
     本物の AI プランナーは呼べないため、AI プランナー未設定のプロジェクトで
     「そのプロジェクトのプランナーのエラー」が結果に書かれることで確かめる。"""
     name = "-x"
-    home = tmp_path / "home"
-    monkeypatch.setenv("CAUCUS_HOME", str(home))
-    settings = Settings(data_dir=home)
+    home = git_repo / ".git" / "caucus"
+    monkeypatch.chdir(git_repo)  # 別プロセスの計画ジョブは、カレントのリポジトリのデータを使う
+    monkeypatch.setenv("CAUCUS_CONFIG", str(tmp_path / "no-config.toml"))
+    settings = Settings(repo_root=git_repo, local_dir=home)
     Injector([AppModule(settings)]).get(ProjectService).register(name, git_repo)
     jobs = PlanJobs(settings.run_dir, settings.log_dir, launch_detached)
 

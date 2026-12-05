@@ -1,8 +1,22 @@
+"""caucus-race の設定と、データの置き場所。
+
+- 共有するデータ（プロジェクト・スプリント・ストーリーなど）は、対象リポジトリの `.caucus/` に置き、
+  git で管理する（store_dir）
+- マシンごとの実行時の状態（ロック・ログ・計画ジョブ・通知の履歴・操作の記録）は、
+  git で追跡されない `<git-dir>/caucus/` に置く（local_dir）
+- 個人の設定（通知の送り先）は `~/.config/caucus/config.toml`（環境変数 CAUCUS_CONFIG で変更）に置く
+"""
+
 import os
+import subprocess
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from caucus_race.domain.errors import DomainError
+
+STORE_DIRNAME = ".caucus"
 
 
 @dataclass(frozen=True)
@@ -26,35 +40,57 @@ class NotifyConfig:
         )
 
 
+def user_config_path() -> Path:
+    default = Path.home() / ".config" / "caucus" / "config.toml"
+    return Path(os.environ.get("CAUCUS_CONFIG", default)).expanduser()
+
+
+def load_notify_config(path: Path) -> NotifyConfig:
+    data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return NotifyConfig.from_dict(data.get("notify", {}))
+
+
+def _git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise DomainError(f"{cwd} は git リポジトリではありません。リポジトリの中で実行してください")
+    return proc.stdout.strip()
+
+
 @dataclass(frozen=True)
 class Settings:
-    data_dir: Path
+    # 対象リポジトリの作業ツリーのルート
+    repo_root: Path
+    # マシンごとの実行時の状態の置き場所（通常は <git-dir>/caucus）
+    local_dir: Path
     notify: NotifyConfig = field(default_factory=NotifyConfig)
 
     @property
-    def db_path(self) -> Path:
-        return self.data_dir / "caucus.db"
-
-    @property
-    def config_path(self) -> Path:
-        return self.data_dir / "config.toml"
+    def store_dir(self) -> Path:
+        return self.repo_root / STORE_DIRNAME
 
     @property
     def log_dir(self) -> Path:
-        return self.data_dir / "logs"
+        return self.local_dir / "logs"
 
     @property
     def run_dir(self) -> Path:
-        return self.data_dir / "run"
+        return self.local_dir / "run"
+
+    @property
+    def review_dir(self) -> Path:
+        return self.local_dir / "reviews"
+
+    @property
+    def history_path(self) -> Path:
+        return self.local_dir / "notifications.jsonl"
 
     @classmethod
-    def load(cls, data_dir: Path) -> Settings:
-        """data_dir の config.toml を読む。なければ既定値を使う。"""
-        config_path = data_dir / "config.toml"
-        data = tomllib.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
-        return cls(data_dir=data_dir, notify=NotifyConfig.from_dict(data.get("notify", {})))
-
-    @classmethod
-    def from_env(cls) -> Settings:
-        default = Path.home() / ".local" / "share" / "caucus-race"
-        return cls.load(Path(os.environ.get("CAUCUS_HOME", default)).expanduser())
+    def discover(cls, cwd: Path | None = None) -> Settings:
+        """カレントディレクトリを含む git リポジトリの設定を作る。"""
+        here = (cwd or Path.cwd()).resolve()
+        root = Path(_git(here, "rev-parse", "--show-toplevel"))
+        git_dir = Path(_git(here, "rev-parse", "--absolute-git-dir"))
+        return cls(
+            repo_root=root, local_dir=git_dir / "caucus", notify=load_notify_config(user_config_path())
+        )

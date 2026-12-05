@@ -80,7 +80,7 @@ class FakeSpawn:
 
 class Env:
     def __init__(self, tmp_path: Path, git_repo: Path) -> None:
-        self.settings = Settings(data_dir=tmp_path / "data")
+        self.settings = Settings(repo_root=tmp_path / "target", local_dir=tmp_path / "data")
         self.spawn = FakeSpawn()
         self.executor = FakeExecutor()
         self.planner = FakePlanner()

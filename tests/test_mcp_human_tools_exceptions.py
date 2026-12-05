@@ -28,19 +28,14 @@ from caucus_race.domain.status import SpikeStatus, SprintStatus, StoryStatus
 from caucus_race.mcp.server import create_server
 from caucus_race.port.workspace import WorkspaceError
 from caucus_race.runner import BackgroundRunner, RunLock, spawn_detached
-from caucus_race.usecase.project import ProjectService
 from tests.conftest import git
 from tests.test_mcp_human_tools import Env, FakeSpawn, P
 from tests.test_mcp_human_tools_combinations import lock_state, put_sprint_in, sprint_state
 
-NO_BASE = "no-base"
-
 
 @pytest.fixture
 def env(tmp_path: Path, git_repo: Path) -> Env:
-    e = Env(tmp_path, git_repo)
-    e.injector.get(ProjectService).register(NO_BASE, git_repo, base_branch="no-such-branch")
-    return e
+    return Env(tmp_path, git_repo)
 
 
 def branches(repo: Path) -> set[str]:
@@ -87,7 +82,10 @@ def test_XH1_start_sprint_while_running_raises_already_running_and_changes_nothi
             "planning", InvalidTransitionError, r"承認されていません（planning）", id="XH2-not-approved"
         ),
         pytest.param(
-            "open-spike", DomainError, r"未解決のスパイクがあるため開始できません: SP-1", id="XH3-open-spike"
+            "open-spike",
+            DomainError,
+            r"未解決のスパイクがあるため開始できません: SP-\w+",
+            id="XH3-open-spike",
         ),
         pytest.param("dirty", DomainError, r"未コミットの変更があるため開始できません", id="XH4-dirty-repo"),
         pytest.param(
@@ -121,18 +119,37 @@ def test_XH2_5_start_sprint_rejected_by_start_conditions_changes_nothing(
     assert env.spawn.calls == []
 
 
+def lock_sprint_branch_ref(git_repo: Path, number: int = 1) -> None:
+    """スプリント用ブランチの ref をロックファイルでふさぎ、ブランチの作成を git に失敗させる。"""
+    lock = git_repo / ".git" / "refs" / "heads" / "caucus" / f"sprint-{number}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.touch()
+
+
 def test_XH6_start_sprint_git_failure_raises_workspace_error_and_rolls_back(env: Env, git_repo: Path) -> None:
-    """ブランチの作成に git が失敗したとき（ベースブランチが存在しない）、
+    """ブランチの作成に git が失敗したとき（ref がロックされている）、
     WorkspaceError「git ... に失敗しました」に
     なり、スプリントは承認済みのまま、ストーリーも queued にならず（途中の変更が残らない）、
     プロセスも起動しないこと。"""
-    put_sprint_in(env, "approved", project=NO_BASE)
-    before = (sprint_state(env, NO_BASE), story_statuses(env), branches(git_repo))
+    put_sprint_in(env, "approved")
+    lock_sprint_branch_ref(git_repo)
+    before = (
+        sprint_state(env, P),
+        story_statuses(env),
+        branches(git_repo),
+        git(git_repo, "rev-parse", "HEAD"),
+    )
 
     with pytest.raises(WorkspaceError, match=r"git .*に失敗しました"):
-        env.tools.start_sprint(NO_BASE)
+        env.tools.start_sprint(P)
 
-    assert (sprint_state(env, NO_BASE), story_statuses(env), branches(git_repo)) == before
+    after = (
+        sprint_state(env, P),
+        story_statuses(env),
+        branches(git_repo),
+        git(git_repo, "rev-parse", "HEAD"),
+    )
+    assert after == before
     assert env.spawn.calls == []
 
 
@@ -341,7 +358,7 @@ def test_XH23_get_review_outside_review_raises_and_writes_no_report(env: Env) ->
     get_review は InvalidTransitionError「レビュー待ちではありません（active）」に
     なり、レビュー資料のファイルを作らないこと。"""
     put_sprint_in(env, "active")
-    reviews = env.settings.data_dir / "reviews"
+    reviews = env.settings.review_dir
 
     with pytest.raises(InvalidTransitionError, match=r"レビュー待ちではありません（active）"):
         env.tools.get_review(P)
@@ -459,7 +476,7 @@ def text(result: CallToolResult) -> str:
             id="reject-blank",
         ),
         pytest.param(
-            "no-base", "start_sprint", {"project": NO_BASE}, r"^git .*に失敗しました", id="workspace-error"
+            "locked-ref", "start_sprint", {"project": P}, r"^git .*に失敗しました", id="workspace-error"
         ),
         pytest.param(
             "active",
@@ -476,8 +493,9 @@ def test_XH29_rule_violation_reaches_agent_as_tool_error_with_japanese_message(
     """MCP のツールとして呼んでルール違反（DomainError・WorkspaceError）になったとき、
     トレースバックや SDK の前置き
     （Error executing tool）ではなく、日本語の理由だけを本文にした isError の結果になること。"""
-    if setup == "no-base":
-        put_sprint_in(env, "approved", project=NO_BASE)
+    if setup == "locked-ref":
+        put_sprint_in(env, "approved")
+        lock_sprint_branch_ref(env.settings.repo_root)
     elif setup == "running":
         put_sprint_in(env, "approved")
     else:
@@ -520,17 +538,17 @@ runner = CliRunner()
 
 @pytest.fixture
 def cli_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: Path) -> Path:
-    home = tmp_path / "cli-home"
-    monkeypatch.setenv("CAUCUS_HOME", str(home))
+    monkeypatch.chdir(git_repo)
+    monkeypatch.setenv("CAUCUS_CONFIG", str(tmp_path / "no-config.toml"))
     cli.container.cache_clear()
-    assert runner.invoke(cli.app, ["project", "add", P, "--repo", str(git_repo)]).exit_code == 0
-    return home
+    assert runner.invoke(cli.app, ["init", P, "--approval", "local"]).exit_code == 0
+    return git_repo / ".git" / "caucus"
 
 
 def test_XH31_cli_sprint_stop_when_not_running_raises_same_error(cli_home: Path) -> None:
     """`caucus sprint stop` を実行中でないときに呼ぶと、切り出し前と同じ DomainError
     「<project> のスプリントは実行されていません」で終わること（CLI の振る舞いを変えない）。"""
-    result = runner.invoke(cli.app, ["sprint", "stop", P])
+    result = runner.invoke(cli.app, ["sprint", "stop", "-p", P])
 
     assert isinstance(result.exception, DomainError)
     assert str(result.exception) == f"{P} のスプリントは実行されていません"
@@ -541,7 +559,7 @@ def test_XH32_cli_sprint_resume_detach_while_running_raises_same_error(cli_home:
     切り出し前と同じ DomainError「既に実行中です（pid N）」で
     終わり、何も出力しないこと（CLI の振る舞いを変えない）。"""
     with RunLock(cli_home / "run", P).hold():
-        result = runner.invoke(cli.app, ["sprint", "resume", P, "--detach"])
+        result = runner.invoke(cli.app, ["sprint", "resume", "-p", P, "--detach"])
 
     assert isinstance(result.exception, DomainError)
     assert re.fullmatch(r"このプロジェクトのスプリントは既に実行中です（pid \d+）", str(result.exception))
@@ -551,9 +569,11 @@ def test_XH32_cli_sprint_resume_detach_while_running_raises_same_error(cli_home:
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
-        pytest.param(["sprint", "stop", P], rf"エラー: {P} のスプリントは実行されていません", id="XH34-stop"),
         pytest.param(
-            ["sprint", "resume", P, "--detach"],
+            ["sprint", "stop", "-p", P], rf"エラー: {P} のスプリントは実行されていません", id="XH34-stop"
+        ),
+        pytest.param(
+            ["sprint", "resume", "-p", P, "--detach"],
             r"エラー: このプロジェクトのスプリントは既に実行中です（pid \d+）",
             id="XH35-resume-detach",
         ),

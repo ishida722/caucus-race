@@ -805,7 +805,9 @@ def test_Q15_complete_review_with_manual_planner_still_converts_feedback(env: En
 # そちらに統合した。ここには、起動するコマンドを本物の CLI で確かめる R7 だけを残す。
 
 
-def test_R7_refine_command_receives_story_id_starting_with_dash_as_story_id(tmp_path: Path) -> None:
+def test_R7_refine_command_receives_story_id_starting_with_dash_as_story_id(
+    tmp_path: Path, git_repo: Path
+) -> None:
     """ストーリーの ID が `-` で始まるとき、起動する見直しのコマンド（本物の CLI）は、それをオプションではなく
     ストーリーの ID として受け取ること。存在しない ID なので「<ID> が見つかりません」で終わる
     （オプションと解釈されると「No such option」になる）。"""
@@ -819,7 +821,8 @@ def test_R7_refine_command_receives_story_id_starting_with_dash_as_story_id(tmp_
         capture_output=True,
         text=True,
         timeout=60,
-        env={"CAUCUS_HOME": str(tmp_path / "home"), "PATH": os.environ.get("PATH", "")},
+        env={"CAUCUS_CONFIG": str(tmp_path / "no-config.toml"), "PATH": os.environ.get("PATH", "")},
+        cwd=git_repo,
     )
 
     assert done.returncode != 0

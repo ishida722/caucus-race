@@ -45,7 +45,7 @@ def executor() -> FakeExecutor:
 
 @pytest.fixture
 def make_injector(tmp_path: Path, notifier: RecordingNotifier) -> Callable[[FakeExecutor], Injector]:
-    settings = Settings(data_dir=tmp_path / "data")
+    settings = Settings(repo_root=tmp_path / "target", local_dir=tmp_path / "data")
 
     def make(executor: FakeExecutor) -> Injector:
         return Injector([AppModule(settings), FakeAdaptersModule(executor, notifier)])

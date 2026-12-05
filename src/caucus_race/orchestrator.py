@@ -28,8 +28,10 @@ from caucus_race.domain.status import (
 )
 from caucus_race.port.executor import Brief, ExecutorFactory
 from caucus_race.port.notifier import HumanActionRequired, Notifier
+from caucus_race.port.pull_request import PullRequests
 from caucus_race.port.repository import Repository
-from caucus_race.port.workspace import Workspace
+from caucus_race.port.workspace import Workspace, WorkspaceError
+from caucus_race.settings import STORE_DIRNAME
 from caucus_race.usecase.common import record, sprint_stories
 
 logger = logging.getLogger(__name__)
@@ -57,11 +59,13 @@ class Orchestrator:
         executors: ExecutorFactory,
         workspace: Workspace,
         notifier: Notifier,
+        pulls: PullRequests,
     ) -> None:
         self.repo = repo
         self.executors = executors
         self.workspace = workspace
         self.notifier = notifier
+        self.pulls = pulls
 
     def run(self, sprint_id: str) -> Sprint:
         while True:
@@ -175,8 +179,9 @@ class Orchestrator:
 
         if result.status == "done":
             self.workspace.commit_all(repo_path, self._commit_message(story, f"{story.id}: {story.title}"))
+            # caucus-race の記録（.caucus/ だけの変更）のコミットは、ストーリーの成果に含めない
             story.commits = self.workspace.commits_between(
-                repo_path, story.start_sha, self.workspace.head(repo_path)
+                repo_path, story.start_sha, self.workspace.head(repo_path), exclude=STORE_DIRNAME
             )
             story.status = StoryStatus.DONE
         else:
@@ -245,10 +250,27 @@ class Orchestrator:
             sprint.reviewed_at = now()
             self.repo.save(sprint)
             record(self.repo, Actor.SYSTEM, sprint, "sprint.review_ready")
-        self.notifier.notify(
-            HumanActionRequired(
-                kind="review_ready",
-                project=project.name,
-                message=f"スプリント #{sprint.number} のレビューを待っています",
+        message = f"スプリント #{sprint.number} のレビューを待っています"
+        if project.approval == "pr":
+            message += f"（{self._publish_review(project, sprint)}）"
+        self.notifier.notify(HumanActionRequired(kind="review_ready", project=project.name, message=message))
+
+    def _publish_review(self, project: Project, sprint: Sprint) -> str:
+        """スプリント用ブランチを push して、レビューの PR を作る。失敗してもレビューには進める。"""
+        from caucus_race.usecase.review import render_report
+
+        assert sprint.branch is not None
+        stories = sprint_stories(self.repo, sprint)
+        spikes = self.repo.query(Spike, story_id=[s.id for s in stories]) if stories else []
+        try:
+            url = self.pulls.publish(
+                project.repo_path,
+                sprint.branch,
+                project.base_branch,
+                f"スプリント #{sprint.number}: {sprint.goal}",
+                render_report(project, sprint, stories, spikes),
             )
-        )
+        except (WorkspaceError, DomainError) as e:
+            logger.warning("レビューの PR を作成できませんでした: %s", e)
+            return f"PR を作成できませんでした: {e}"
+        return f"PR: {url}"

@@ -42,6 +42,9 @@ class GitWorkspace:
     def checkout(self, repo: Path, name: str) -> None:
         self._git(repo, "switch", name)
 
+    def delete_branch(self, repo: Path, name: str) -> None:
+        self._git(repo, "branch", "-D", name)
+
     def commit_all(self, repo: Path, message: str) -> str | None:
         if self.is_clean(repo):
             return None
@@ -56,9 +59,11 @@ class GitWorkspace:
         self._git(repo, "reset", "--hard", sha)
         self._git(repo, "clean", "-fd")
 
-    def diff_stat(self, repo: Path, base: str, head: str) -> str:
-        return self._git(repo, "diff", "--stat", base, head)
+    def diff_stat(self, repo: Path, base: str, head: str, exclude: str | None = None) -> str:
+        pathspec = ["--", ".", f":(exclude){exclude}"] if exclude else []
+        return self._git(repo, "diff", "--stat", base, head, *pathspec)
 
-    def commits_between(self, repo: Path, base: str, head: str) -> list[str]:
-        out = self._git(repo, "rev-list", "--reverse", f"{base}..{head}")
+    def commits_between(self, repo: Path, base: str, head: str, exclude: str | None = None) -> list[str]:
+        pathspec = ["--", ".", f":(exclude){exclude}"] if exclude else []
+        out = self._git(repo, "rev-list", "--reverse", f"{base}..{head}", *pathspec)
         return out.splitlines() if out else []

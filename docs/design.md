@@ -1,25 +1,26 @@
-# caucus-race 設計書（ドラフト v0.1）
+# caucus-race 設計書（ドラフト v0.2）
 
 仕様は `docs/spec.md` を参照する。本書は仕様を実現するための構成・データモデル・状態遷移・外部接続を定める。
 
 ## 1. 全体構成
 
 ```
-           人間（CLI）                         AI
-  承認 / スパイク回答 / レビュー        プランナー（claude -p）
-            │                                 │
-            ▼                                 ▼
- ┌──────────────────────── caucus-race ─────────────────────────┐
- │  interface   : CLI（Typer）                                   │
- │  usecase     : プランニング / 承認 / 実行 / レビュー / レトロ │
- │  domain      : エンティティ・状態遷移・ルール                 │
- │  port        : Repository / Planner / Executor / Notifier     │
- │  adapter     : SQLite / ClaudePlanner / VuoiExecutor / ...    │
- └───────────────────────────────────────────────────────────────┘
-            │                                 │
-            ▼                                 ▼
-         SQLite                     che vuoi（vuoi exec）
-                                      └─ 対象リポジトリ
+   人間（CLI・GitHub の PR）        エージェント（MCP）        AI
+  承認 / スパイク回答 / レビュー                            プランナー（claude -p）
+            │                              │                      │
+            ▼                              ▼                      ▼
+ ┌──────────────────────────── caucus-race ────────────────────────────────┐
+ │  interface   : CLI（Typer）/ MCP サーバー                                │
+ │  usecase     : プランニング / 承認 / 実行 / レビュー / レトロ            │
+ │  domain      : エンティティ・状態遷移・ルール                            │
+ │  port        : Repository / Planner / Executor / Notifier / PullRequests │
+ │  adapter     : FileRepository / ClaudePlanner / VuoiExecutor / GitHub ...│
+ └──────────────────────────────────────────────────────────────────────────┘
+            │                                                     │
+            ▼                                                     ▼
+  対象リポジトリ                                          che vuoi（vuoi exec）
+   ├─ .caucus/（共有するデータ。git で管理）
+   └─ .git/caucus/（マシンごとの実行時の状態）
 ```
 
 - クリーンアーキテクチャで層を分ける。domain は外部に依存しない。
@@ -33,7 +34,7 @@
 | 言語 | Python（実装時点の最新安定版） | che vuoi と揃える |
 | パッケージ管理 | uv（src レイアウト） | |
 | CLI | Typer | |
-| 永続化 | SQLite（SQLAlchemy 2.x） | ローカル単一利用者。再開可能性のため全状態を DB に置く |
+| 永続化 | 対象リポジトリの `.caucus/` に JSON（1 件 1 ファイル） | メンバーと git で共有するため（§7） |
 | モデル | Pydantic v2 | AI の出力（JSON）の検証にも使う |
 | DI | injector | |
 | テスト | pytest | 実行器・プランナーは偽実装で差し替える |
@@ -44,7 +45,7 @@
 
 ### 2.1 エンティティ
 
-ID は人間が CLI で扱いやすいよう、種別の接頭辞付きの連番（`PRJ-1`、`ST-12`、`SP-3` など）を表示用に持つ。
+ID は種別の接頭辞と 6 文字のランダムな文字列（`ST-k7m2qx`、`SP-3fw9ab` など。見間違えやすい文字は使わない）。メンバーが別々のブランチで起票しても重複しないように、連番にはしない。スプリントの番号（`number`）だけは連番で、`caucus/sprint-<n>` などのブランチ名に使う。
 
 **Project**
 
@@ -170,14 +171,16 @@ ID は人間が CLI で扱いやすいよう、種別の接頭辞付きの連番
 
 | 遷移 | 操作 | 実行者 | 条件 |
 |---|---|---|---|
-| (new) → planning | `plan` | AI | アクティブなスプリントがない |
-| planning → approved | `sprint approve` | 人間 | ストーリーが 1 件以上ある |
-| approved → planning | `sprint reject` / 計画変更 | 人間 | |
-| approved → active | `sprint start` | 人間 or system | R-2 |
+| (new) → planning | `plan` / `sprint new` | AI / 人間 | アクティブなスプリントがない。承認の方法が pr なら、ベースブランチから計画用ブランチ `caucus/plan-<n>` を切って移る |
+| planning → approved | local: `sprint approve` / pr: `plan submit` | 人間 / エージェント | ストーリーが 1 件以上ある。pr では計画用ブランチを push して PR を作る（承認を依頼した状態） |
+| approved → planning | `sprint reject` / 計画変更 | 人間 | pr では計画用ブランチの上でだけ（マージ後は変更できない） |
+| approved → active | `sprint start` | 人間 or system | R-2。pr ではベースブランチの上で（＝計画の PR がマージされている） |
 | active → review | 自動 | system | R-5 |
 | review → closed | `review done` | 人間 | |
 
-スパイクへの回答と承認の順序は問わない。承認を先に済ませ、スパイク回答が揃った時点で自動開始する設定（`auto_start`）も持てるようにする。
+スパイクへの回答と承認の順序は問わない。承認の方法が pr なら、`plan submit` の後もスパイクに回答でき、もう一度 `plan submit` すると PR が更新される。未解決のスパイクが残ったまま PR がマージされても、開始条件（R-2）で止まる。
+
+承認の方法が pr のとき、approved は「承認を依頼した」状態を表す。実際の承認は PR のマージで、ベースブランチにスプリントが現れたことで判断する。
 
 ### 3.2 Story
 
@@ -238,8 +241,8 @@ def run_sprint(sprint_id):
 
 - 実行は直列。並列化する場合はストーリーごとに worktree を分ける必要がある。
 - `running` のまま停止していたストーリーは、再開時に作業ツリーの状態を確認してから再実行する（未コミットの変更をどう扱うかは実行器の設計次第）。
-- 起動方法: `caucus sprint start` は端末で最後まで実行する。`--detach` を付けると、端末から切り離した別プロセス（`caucus sprint run`）で実行し、出力を `CAUCUS_HOME/logs/<project>-<時刻>.log` に書く。常駐デーモンは置かない。
-- 二重実行の防止: 実行プロセスは `CAUCUS_HOME/run/<project>.lock` のロック（flock）を保持する。同じプロジェクトのスプリントを 2 つのプロセスで実行しようとするとエラーになる。別のプロジェクトは別プロセスで並行に実行できる。複数プロセスが同じ SQLite に書き込むため、ロック待ちの時間を 30 秒にしている。
+- 起動方法: `caucus sprint start` は端末で最後まで実行する。`--detach` を付けると、端末から切り離した別プロセス（`caucus sprint run`）で実行し、出力を `<git-dir>/caucus/logs/<project>-<時刻>.log` に書く。常駐デーモンは置かない。
+- 二重実行の防止: 実行プロセスは `<git-dir>/caucus/run/<project>.lock` のロック（flock）を保持する。同じプロジェクトのスプリントを 2 つのプロセスで実行しようとするとエラーになる。別のプロジェクトは別プロセスで並行に実行できる。
 - 停止: `caucus sprint stop` は実行プロセスのプロセスグループ（vuoi・claude を含む）に SIGTERM を送る。実行中だったストーリーは running のまま残り、`caucus sprint resume` で退避・巻き戻してから再実行される。
 - 実行プロセスが例外で止まった場合は `runner_error` を通知する。
 
@@ -332,7 +335,7 @@ class Planner(Protocol):
 |---|---|
 | `caucus plan sprint <project>` | 新しいスプリントの計画を作る。差し戻された計画（planning）があれば、コメントに従って作り直す。作り直すときは、現在の計画のストーリーをバックログに戻し、プランナーが起票した未解決のスパイクは取り下げる（回答済みのスパイクと決定事項は残す） |
 | `caucus spike answer` | ストーリーの未解決のスパイクがなくなったら、AI がタスクと受け入れ条件を見直す（`--no-refine` で抑止）。見直しは承認後（approved）でも行える。新たなスパイクが出た場合はスプリントを開始できなくなる |
-| 計画の作成と見直しの排他 | 計画の作成と見直しは同じストーリーのタスクを書き換えうるため、実際に処理するプロセスが `CAUCUS_HOME/run/<project>.planning.lock` を取り、同じプロジェクトでは 1 つずつ実行する。後から始めた方は待つ |
+| 計画の作成と見直しの排他 | 計画の作成と見直しは同じストーリーのタスクを書き換えうるため、実際に処理するプロセスが `<git-dir>/caucus/run/<project>.planning.lock` を取り、同じプロジェクトでは 1 つずつ実行する。後から始めた方は待つ |
 | `caucus review done` | 未変換のフィードバックを AI がストーリーに変換する（複数をまとめたり、1 件を分けたりできる）。AI が失敗した場合や取りこぼした分は、機械的に変換する |
 
 ### 6.3 Notifier
@@ -351,7 +354,7 @@ class Notifier(Protocol):
 | `review_ready` | 全ストーリーが終わり、レビュー待ちになった |
 | `runner_error` | スプリントの実行プロセスが例外で止まった |
 
-送り先（`adapter/notifier/channels.py`）は `CAUCUS_HOME/config.toml` の `[notify]` で選ぶ。標準エラーと履歴（`CAUCUS_HOME/notifications.jsonl`、`caucus notifications` で表示）には常に出す。どの送り先も、失敗してもスプリントの進行を止めない。
+送り先（`adapter/notifier/channels.py`）は `~/.config/caucus/config.toml` の `[notify]` で選ぶ。標準エラーと履歴（`<git-dir>/caucus/notifications.jsonl`、`caucus notifications` で表示）には常に出す。どの送り先も、失敗してもスプリントの進行を止めない。
 
 ```toml
 [notify]
@@ -390,19 +393,48 @@ class Workspace(Protocol):
 
 ## 7. 永続化
 
-- SQLite ファイルを 1 つ置く（既定は `~/.local/share/caucus-race/caucus.db`、環境変数で変更可）。
-- テーブルは §2.1 のエンティティに 1 対 1 で対応させる。エンティティは `data` 列に JSON で丸ごと保存し、絞り込みに使う属性（`project_id` / `sprint_id` / `story_id` / `status` / `name`）だけを列として持つ。
-- 表示用 ID（`ST-12` など）は接頭辞ごとの連番テーブル（`counters`）で採番する。
-- 状態遷移と Event の記録は同一トランザクションで行う。
-- M1 では起動時にテーブルを作成する。スキーマ変更が必要になった時点で Alembic を導入する。
+データは対象リポジトリの中に置き、git で共有する（spec §4.1）。
+
+```
+<リポジトリ>/
+  .caucus/                    # 共有するデータ（コミットする）
+    projects/<id>.json
+    sprints/<id>.json
+    stories/<id>.json
+    tasks/<id>.json
+    spikes/<id>.json
+    feedback/<id>.json
+    retro/<id>.json
+  .git/caucus/                # マシンごとの実行時の状態（git で追跡しない）
+    events.jsonl              # 操作の記録（Event）
+    notifications.jsonl       # 通知の履歴
+    run/                      # 実行中のロック・計画ジョブの状態
+    logs/                     # スプリントの実行・計画ジョブ・見直しのログ
+    reviews/                  # 生成したレビュー資料
+```
+
+- **FileRepository**（`adapter/persistence/files.py`）: エンティティを 1 件 1 ファイルの JSON（キーを並べ替え、インデント付き）で保存する。1 件 1 ファイルにして、メンバーが別々のストーリーを編集しても衝突しにくくする。
+- **トランザクション:** 一番外側のトランザクションを抜けたときに、変更をまとめて書き（一時ファイルから置き換え）、`.caucus/` だけをコミットする（`GitStoreCommitter`）。例外で抜けたら何も書かない。トランザクションの途中では、まだ書いていない変更も読める。コミットメッセージは、その操作の Event から作る（例: `caucus: story.added ST-k7m2qx`）。利用者のコミットフックは実行しない。
+- **ブランチとの関係:** データは常にファイルから読む（キャッシュしない）。ブランチを切り替えると、そのブランチのデータが見える。スプリントの実行中の記録（ストーリーの状態・結果）はスプリント用ブランチにコミットされ、レビューの PR に含まれる。
+- **共有しないもの:** `Project.repo_path`（マシンごとに異なる）はファイルに書かず、読み込むときに設定する。Event はコミットせず `events.jsonl` に追記する（共有の履歴は git の履歴が担う）。
+- **ストーリーのコミット:** ストーリーの成果のコミット（`Story.commits`）と、レビュー資料の差分の統計からは、`.caucus/` だけを変えたコミット・変更を除く。
+
+## 7.1 設定
+
+| 置き場所 | 内容 |
+|---|---|
+| `.caucus/projects/<id>.json` | プロジェクトの設定（ベースブランチ・承認の方法・実行器・プランナーなど）。メンバーと共有する |
+| `~/.config/caucus/config.toml`（環境変数 `CAUCUS_CONFIG` で変更） | 個人の設定（通知の送り先 `[notify]`） |
+
+CLI と MCP サーバーは、カレントディレクトリを含む git リポジトリを対象にする（`git rev-parse --show-toplevel`）。
 
 ## 8. レビュー資料
 
-`caucus review show` で、次を含む Markdown を生成する（保存先: `CAUCUS_HOME/reviews/<project>/sprint-<n>.md`）。
+`caucus review show` で、次を含む Markdown を生成する（保存先: `<git-dir>/caucus/reviews/<project>/sprint-<n>.md`）。承認の方法が pr なら、同じ内容をレビューの PR の本文にする。
 
 - スプリントゴール、ブランチ、完了したストーリーの件数
 - 確認手順（AI が作成）: AI プランナーが設定されていれば、リポジトリと各ストーリーの結果を読んで、成果物を操作して確認する手順を書かせる。初回に作成してスプリントに保存し、以降は使い回す（`--regenerate` で作り直す）
-- 変更の概要: ベースブランチとスプリント用ブランチの `git diff --stat`
+- 変更の概要: ベースブランチとスプリント用ブランチの `git diff --stat`（`.caucus/` の変更は除く）
 - ストーリーごとの結果: 状態、受け入れ条件（チェックリスト）、要約、中断理由・エラー、実行ログの場所、コミットと差分の統計、退避ブランチ、未解決のスパイク
 - 実行器が挙げた範囲外の課題
 
@@ -419,7 +451,8 @@ caucus-race/
 │   ├── usecase/         # planning.py, sprint.py, review.py, retro.py
 │   ├── port/            # repository.py, planner.py, executor.py, notifier.py
 │   ├── adapter/
-│   │   ├── persistence/ # sqlite（SQLAlchemy）
+│   │   ├── persistence/ # files.py（.caucus/ の JSON）, git_commit.py
+│   │   ├── vcs/         # github.py（push と gh pr create）, fake.py
 │   │   ├── planner/     # claude.py, fake.py
 │   │   ├── executor/    # vuoi.py, fake.py
 │   │   └── notifier/
@@ -437,4 +470,5 @@ caucus-race/
 | M2（実装済み・実際の vuoi での確認待ち） | オーケストレーターと VuoiExecutor | 実リポジトリでストーリーが vuoi により実装される |
 | M3（実装済み・実際の claude での確認待ち） | ClaudePlanner（計画作成・スパイク抽出・フィードバック変換） | 人間の操作が承認・回答・レビューだけになる |
 | M4（実装済み） | 通知・レビュー資料・複数プロジェクトの並行実行 | 実行をバックグラウンドに任せ、対応待ちを通知で受け取れる |
+| M5（実装済み） | データをリポジトリの `.caucus/` に移し、計画の承認を PR のマージにする | スプリントの内容をメンバーと git で共有できる |
 | 以降 | レトロの活用、Web UI、ストーリーの並列実行 | |
