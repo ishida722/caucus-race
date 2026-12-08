@@ -92,7 +92,7 @@ def test_tools_called_through_mcp_reach_their_own_operation_with_all_arguments(e
     assert "新しい順" in out["answer"]["decision"]
     assert out["reject"]["status"] == SprintStatus.PLANNING
     assert out["approve"]["status"] == SprintStatus.APPROVED
-    assert (out["start"]["sprint_number"], out["start"]["branch"]) == (1, "caucus/sprint-1")
+    assert (out["start"]["sprint_number"], out["start"]["branch"]) == (1, "sprint/1")
     assert out["start"]["pid"] == env.spawn.pid and out["start"]["log_path"].endswith(".log")
     assert out["resume"]["pid"] == env.spawn.pid
     assert len(env.spawn.calls) == 3  # 見直し・開始・再開で 1 回ずつ起動した
@@ -162,23 +162,29 @@ def test_caucus_mcp_starts_real_sprint_run_that_reaches_review_and_completes(
     偽の実行器）がスプリントを
     レビュー待ちまで進めること。その後、
     get_review・add_feedback・complete_review でレビューを完了できること（E2E）。"""
-    home = tmp_path / "home"
-    monkeypatch.setenv("CAUCUS_HOME", str(home))
+    monkeypatch.chdir(git_repo)
+    config = str(tmp_path / "no-config.toml")
+    monkeypatch.setenv("CAUCUS_CONFIG", config)
     cli.container.cache_clear()
+    story_id = None
     for args in (
-        ["project", "add", P, "--repo", str(git_repo)],
-        ["story", "add", P, "一覧画面"],
-        ["sprint", "new", P, "--goal", "一覧が見られる"],
-        ["sprint", "add", P, "ST-1"],
-        ["sprint", "approve", P],
+        ["init", P, "--approval", "local"],
+        ["story", "add", "一覧画面"],
+        ["sprint", "new", "--goal", "一覧が見られる"],
+        ["sprint", "add", "<story>"],
+        ["sprint", "approve"],
     ):
+        args = [story_id if a == "<story>" else a for a in args]
         result = cli_runner.invoke(cli.app, args)
         assert result.exit_code == 0, result.output
+        if args[:2] == ["story", "add"]:
+            story_id = result.output.split()[0]
     cli.container.cache_clear()
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "caucus_race.cli.main", "mcp"],
-        env={"CAUCUS_HOME": str(home), "PATH": os.environ.get("PATH", "")},
+        env={"CAUCUS_CONFIG": config, "PATH": os.environ.get("PATH", "")},
+        cwd=str(git_repo),
     )
 
     async def run() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:

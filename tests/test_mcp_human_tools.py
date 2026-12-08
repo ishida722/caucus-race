@@ -80,7 +80,7 @@ class FakeSpawn:
 
 class Env:
     def __init__(self, tmp_path: Path, git_repo: Path) -> None:
-        self.settings = Settings(data_dir=tmp_path / "data")
+        self.settings = Settings(repo_root=tmp_path / "target", local_dir=tmp_path / "data")
         self.spawn = FakeSpawn()
         self.executor = FakeExecutor()
         self.planner = FakePlanner()
@@ -355,7 +355,7 @@ def test_start_sprint_launches_runner_and_returns_without_running_stories(env: E
     assert argv == runner_argv(P, log_path)
     assert (result.sprint_number, result.branch, result.pid, result.log_path) == (
         1,
-        "caucus/sprint-1",
+        "sprint/1",
         env.spawn.pid,
         str(log_path),
     )

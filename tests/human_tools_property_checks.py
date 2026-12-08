@@ -57,7 +57,7 @@ _names = itertools.count()
 def new_project(env: Env, planner_config: dict[str, Any]) -> str:
     """前の例のデータに影響されないよう、例ごとに別のプロジェクトを作る。"""
     name = f"prop-{next(_names)}"
-    repo = Path(env.settings.data_dir).parent / "target"
+    repo = env.settings.repo_root
     env.injector.get(ProjectService).register(name, repo, planner_config=planner_config)
     return name
 

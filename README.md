@@ -2,73 +2,98 @@
 
 AI エージェントによるスプリント開発のオーケストレーター。人間の関与を「スプリント計画の承認（スパイクへの回答を含む）」と「スプリントレビュー」に限定し、実装・テストは che vuoi（`vuoi exec`）に任せる。
 
+スプリントのデータは開発対象のリポジトリの `sprint/` に置き、git で管理する。メンバーとは、リポジトリを通じて共有する。計画の承認は、計画の PR をマージすることで行う。
+
 - 仕様: [docs/spec.md](docs/spec.md)
 - 設計: [docs/design.md](docs/design.md)
 
 ## セットアップ
 
-`caucus` コマンドとして使う場合は、editable モードで uv tool にインストールする。ソースの変更はそのまま反映される。
-
 ```bash
-uv tool install --editable ~/orca/projects/caucus-race
+uv tool install git+https://github.com/ishida722/caucus-race
 caucus --help
 ```
 
-依存パッケージやコマンドの定義（`pyproject.toml`）を変えたときは、入れ直す。
+更新するときは `uv tool install --reinstall git+https://github.com/ishida722/caucus-race`。caucus-race 自体を開発するときは、`uv sync` してから `uv run caucus ...` を使う。
 
-```bash
-uv tool install --editable --reinstall ~/orca/projects/caucus-race
-```
+PR の作成には `gh`（GitHub CLI）を使う。
 
-開発用には `uv sync` してから `uv run caucus ...` でも動く。
+### データの置き場所
 
-データは `~/.local/share/caucus-race/` に保存する（環境変数 `CAUCUS_HOME` で変更できる）。
+| 置き場所 | 内容 |
+|---|---|
+| `<リポジトリ>/sprint/` | プロジェクト・スプリント・ストーリー・タスク・スパイク・フィードバック・レトロ記録（JSON）。操作ごとにコミットされ、メンバーと共有する |
+| `<リポジトリ>/.git/caucus/` | マシンごとの実行時の状態（実行中のロック・ログ・通知の履歴・操作の記録）。共有しない |
+| `~/.config/caucus/config.toml` | 個人の設定（通知の送り先）。環境変数 `CAUCUS_CONFIG` で変更できる |
+
+`.git/caucus/` には caucus-race 専用のディレクトリだけを作り、git 自身が管理するファイルには触れない（git-lfs が `.git/lfs/` を使うのと同じ方法）。`sprint/README.md` にも、この置き場所を書いている。
+
+`caucus` はカレントディレクトリを含む git リポジトリを対象にする。データは git のブランチに従い、ブランチを切り替えるとそのブランチのスプリントやストーリーが見える。
 
 ## 使い方
 
 ```bash
-# プロジェクトを登録する（実行器に vuoi の dev ワークフロー、プランナーに Claude を使う）
-caucus project add myapp --repo ~/projects/myapp -d "記事管理アプリ" \
+cd ~/projects/myapp
+
+# プロジェクトを作る（sprint/ を作ってコミットする。計画の承認は PR のマージ）
+caucus init -d "記事管理アプリ" \
   --executor vuoi --workflow dev --test-command "uv run pytest" --planner claude
 
 # バックログにストーリーを積む
-caucus story add myapp "一覧画面を作る" -a "一覧が新しい順に表示される"
+caucus story add "一覧画面を作る" -a "一覧が新しい順に表示される"
 
-# AI にスプリントを計画させる（ストーリー選定・タスク分解・スパイクの洗い出し）
-caucus plan sprint myapp
+# AI にスプリントを計画させる（ベースブランチから sprint/1-plan を切り、その上で計画する）
+caucus plan sprint
 
 # AI を使わずに人間が計画する場合
-caucus sprint new myapp --goal "一覧画面で記事を探せる"
-caucus sprint add myapp ST-1
-caucus task add ST-1 "一覧 API を追加する"
-caucus spike add ST-1 "ページングは必要か" -o "必要" -o "不要"
+caucus sprint new --goal "一覧画面で記事を探せる"
+caucus sprint add ST-k7m2qx
+caucus task add ST-k7m2qx "一覧 API を追加する"
+caucus spike add ST-k7m2qx "ページングは必要か" -o "必要" -o "不要"
 
-# 人間: スパイクに回答して計画を承認する（回答後、AI がタスクを見直す）
-caucus spike list myapp
-caucus spike answer SP-1 "必要。20 件ずつ"
-caucus sprint approve myapp
-# 差し戻す場合: caucus sprint reject myapp -m "理由" → caucus plan sprint myapp
+# 人間: スパイクに回答する（回答後、AI がタスクを見直す）
+caucus spike list
+caucus spike answer SP-3fw9ab "必要。20 件ずつ"
 
-# 実行する（caucus/sprint-1 ブランチを作り、ストーリーを順に vuoi に渡す）
-caucus sprint start myapp --detach   # バックグラウンドで実行（承認と同時なら sprint approve --start）
-caucus sprint logs myapp             # ログの末尾を表示
-caucus sprint stop myapp             # 止める
-caucus sprint resume myapp --detach  # 途中で止まった場合に再開
+# 計画を確定し、承認の PR を作る。スパイクに回答した後も、もう一度実行すると PR が更新される
+caucus plan submit
+# 差し戻す場合: caucus sprint reject -m "理由" → caucus plan sprint
+
+# 人間: PR をレビューしてマージする（＝承認）
+
+# 実行する（ベースブランチの上で。sprint/1 を切り、ストーリーを順に vuoi に渡す）
+git switch main && git pull
+caucus sprint start --detach   # バックグラウンドで実行。終わるとレビューの PR が作られる
+caucus sprint logs             # ログの末尾を表示
+caucus sprint stop             # 止める
+caucus sprint resume --detach  # 途中で止まった場合に再開
 
 # 人間: レビューする
-caucus review show myapp     # AI プランナーがあれば確認手順も載る
-caucus feedback add myapp "件数も表示したい"
-caucus review done myapp     # フィードバックを AI がストーリーに変換してバックログへ
+caucus review show             # AI プランナーがあれば確認手順も載る
+caucus feedback add "件数も表示したい"
+caucus review done             # フィードバックを AI がストーリーに変換してバックログへ。PR を更新する
+# 人間: レビューの PR をマージする
 
-caucus status                # 全プロジェクトの状態と要対応
-caucus notifications         # 最近の通知
+caucus status                  # 状態と要対応
+caucus notifications           # 最近の通知
 ```
 
-複数のプロジェクトは、それぞれ `--detach` で起動すれば並行に実行される。同じプロジェクトを二重に実行しようとするとエラーになる。
+### 承認の方法
+
+| 方法 | 承認の操作 | 用途 |
+|---|---|---|
+| `pr`（`caucus init` の既定） | 計画の PR をマージする（`caucus plan submit` で PR を作る） | メンバーと共有するリポジトリ |
+| `local` | `caucus sprint approve`（`--start` で承認と同時に開始） | GitHub を使わないリポジトリ、1 人で使う場合 |
+
+`caucus init --approval local` や `caucus project set --approval local` で選ぶ。
+
+### プロジェクトの指定
+
+1 つのリポジトリに複数のプロジェクトを置ける（`caucus init api`、`caucus init web` など）。プロジェクトが 1 つなら指定を省略でき、複数あるときは `--project`（`-p`）で指定する。
 
 ## 通知
 
-人間の対応待ち（計画の確認、スパイクへの回答、スプリントレビュー、実行の停止）を通知する。`~/.local/share/caucus-race/config.toml` で送り先を選ぶ。
+人間の対応待ち（計画の確認、スパイクへの回答、スプリントレビュー、実行の停止）を通知する。`~/.config/caucus/config.toml` で送り先を選ぶ。
 
 ```toml
 [notify]
@@ -81,13 +106,13 @@ slack_webhook_env = "CAUCUS_SLACK_WEBHOOK_URL"   # Webhook の URL を入れた�
 
 `caucus mcp` で MCP サーバーを stdio で起動する。Claude Code などのエージェントとの対話の中で、バックログの起票とスプリント計画ができる。人間の指示をエージェントが伝える形で、スパイクへの回答・計画の承認・スプリントの実行・レビューもできる。
 
-Claude Code に登録する（`caucus` コマンドに PATH が通っている前提）:
+Claude Code に登録する（`caucus` コマンドに PATH が通っている前提）。サーバーは、起動したディレクトリを含むリポジトリを対象にする。
 
 ```bash
 claude mcp add caucus-race -- caucus mcp
-# CAUCUS_HOME を指定する場合
-claude mcp add caucus-race -e CAUCUS_HOME=/path/to/home -- caucus mcp
 ```
+
+どのツールも `project` は省略できる（リポジトリにプロジェクトが 1 つの場合）。
 
 登録後、`claude mcp list` で `caucus-race` が接続済みになっていることを確認する。
 
@@ -104,7 +129,7 @@ claude mcp add caucus-race -e CAUCUS_HOME=/path/to/home -- caucus mcp
 | `plan_sprint` | `project` | AI プランナーに計画を作らせる（`caucus plan sprint` 相当）。別プロセスで開始してすぐに返る |
 | `get_plan_status` | `project` | `plan_sprint` の状態（`not_started` / `running` / `succeeded` / `failed`） |
 
-- AI による計画の作成は数分かかるため、`plan_sprint` は `caucus plan run`（内部用）を別プロセスで起動して、完了を待たずに返る。エージェントは `get_plan_status` で結果を確認する。ログは `CAUCUS_HOME/logs/<project>-plan-*.log` に出る（`<project>` はファイル名に使えるようエンコードしたもの。英大文字・記号・非 ASCII は `%XX` になり、長い名前は先頭とハッシュになる）。失敗したときは、`get_plan_status` の `log_path` でログの場所が分かる
+- AI による計画の作成は数分かかるため、`plan_sprint` は `caucus plan run`（内部用）を別プロセスで起動して、完了を待たずに返る。エージェントは `get_plan_status` で結果を確認する。ログは `<git-dir>/caucus/logs/<project>-plan-*.log` に出る（`<project>` はファイル名に使えるようエンコードしたもの。英大文字・記号・非 ASCII は `%XX` になり、長い名前は先頭とハッシュになる）。失敗したときは、`get_plan_status` の `log_path` でログの場所が分かる
 - 計画の作成中は、そのプロジェクトのスプリント計画を変更するツール（スプリントの作成、ストーリーの追加・除外、タスク・スパイクの追加）はエラーになる
 - ルール違反（承認後の計画変更、終了していないスプリントがある状態でのスプリント作成など）は、CLI の「エラー: ...」と同じメッセージがエラーの結果（isError）として返る
 
@@ -116,7 +141,8 @@ claude mcp add caucus-race -e CAUCUS_HOME=/path/to/home -- caucus mcp
 | --- | --- | --- |
 | `list_spikes` | `project` | 未解決のスパイクを一覧する（参照のみ。`caucus spike list` 相当） |
 | `answer_spike` | `spike_id`, `answer` | スパイクに回答する（`caucus spike answer` 相当）。回答はストーリーの決定事項に追加される |
-| `approve_plan` | `project` | 計画を承認する（`caucus sprint approve` 相当） |
+| `submit_plan` | `project` | 計画を確定し、承認の PR を作る・更新する（`caucus plan submit` 相当。承認の方法が pr のとき）。承認は人間が PR をマージすること |
+| `approve_plan` | `project` | 計画を承認する（`caucus sprint approve` 相当。承認の方法が local のときだけ） |
 | `reject_plan` | `project`, `comment` | 計画を差し戻す（`caucus sprint reject` 相当）。コメントは必須（空は不可） |
 | `start_sprint` | `project` | スプリントを開始し、バックグラウンドで実行する（`caucus sprint start --detach` 相当） |
 | `stop_sprint` | `project` | 実行中のスプリントを止める（`caucus sprint stop` 相当） |
@@ -127,7 +153,7 @@ claude mcp add caucus-race -e CAUCUS_HOME=/path/to/home -- caucus mcp
 
 - `start_sprint` と `resume_sprint` は常にバックグラウンドで実行し、完了を待たずにスプリント番号・ブランチ・pid・ログの保存先を返す。進み具合は `caucus status` や `caucus sprint logs` で確認する
 - 既に実行中のスプリントの開始・再開と、実行中でないスプリントの停止はエラーになる（二重には起動しない）
-- `answer_spike` で、AI プランナーが設定されていてストーリーの未解決のスパイクがなくなった場合は、ストーリーの見直し（`caucus plan refine` 相当）をバックグラウンドで始め、完了を待たずに返る（`refine_started: true`）。ログは `CAUCUS_HOME/logs/refine/` に出る。見直しのプロセスを起動できなかった場合も回答は記録され、`refine_started: false` と、起動できなかった理由をメッセージで返す
+- `answer_spike` で、AI プランナーが設定されていてストーリーの未解決のスパイクがなくなった場合は、ストーリーの見直し（`caucus plan refine` 相当）をバックグラウンドで始め、完了を待たずに返る（`refine_started: true`）。ログは `<git-dir>/caucus/logs/refine/` に出る。見直しのプロセスを起動できなかった場合も回答は記録され、`refine_started: false` と、起動できなかった理由をメッセージで返す
 - AI プランナーがスプリント計画を作成中（`plan_sprint` の実行中）は、`approve_plan`・`reject_plan` はエラーになる（完了時に AI の計画で置き換わるため）。`answer_spike` は回答だけを記録し、見直しは始めない（作成中の計画に回答が反映される）
 - AI による計画の作成とストーリーの見直しは、同じプロジェクトでは 1 つずつ実行する。MCP から起動した場合も、CLI（`caucus plan sprint`・`caucus plan refine`・`caucus spike answer`）から実行した場合も、後から始めた方は先の処理が終わるのを待つ
 - ツールは MCP サーバーごとに 1 本のワーカースレッドで 1 つずつ実行する。`get_review`（初回に AI が確認手順を作る）や `complete_review`（AI がフィードバックを変換する）が数分かかっても、サーバーは他のリクエストに応答できる

@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from injector import inject
 
@@ -25,6 +25,7 @@ class ProjectService:
         max_stories_per_sprint: int = 5,
         executor_config: dict[str, Any] | None = None,
         planner_config: dict[str, Any] | None = None,
+        approval: Literal["pr", "local"] = "local",
     ) -> Project:
         if not (repo_path / ".git").exists():
             raise DomainError(f"{repo_path} は git リポジトリではありません")
@@ -41,6 +42,7 @@ class ProjectService:
                     max_stories_per_sprint=max_stories_per_sprint,
                     executor_config=executor_config or {"type": "fake"},
                     planner_config=planner_config or {"type": "manual"},
+                    approval=approval,
                 )
             )
             record(self.repo, Actor.HUMAN, project, "project.registered")
@@ -55,6 +57,7 @@ class ProjectService:
         max_stories_per_sprint: int | None = None,
         executor_config: dict[str, Any] | None = None,
         planner_config: dict[str, Any] | None = None,
+        approval: Literal["pr", "local"] | None = None,
     ) -> Project:
         """指定した項目だけを更新する。executor_config / planner_config は既存の設定に上書きでマージする。"""
         with self.repo.transaction():
@@ -67,6 +70,8 @@ class ProjectService:
                 project.max_stories_per_sprint = max_stories_per_sprint
             if executor_config:
                 project.executor_config = {**project.executor_config, **executor_config}
+            if approval is not None:
+                project.approval = approval
             if planner_config:
                 project.planner_config = {**project.planner_config, **planner_config}
             self.repo.save(project)

@@ -131,7 +131,7 @@ def test_sprint_runs_with_vuoi(
     from caucus_race.settings import Settings
     from tests.test_sprint_flow import App
 
-    app = App(Injector([AppModule(Settings(data_dir=tmp_path / "data"))]))
+    app = App(Injector([AppModule(Settings(repo_root=tmp_path / "target", local_dir=tmp_path / "data"))]))
     app.projects.register("demo", git_repo, executor_config={"type": "vuoi", "command": str(fake_vuoi[0])})
     (s1,) = app.plan("一覧")
     app.planning.approve("demo")

@@ -41,6 +41,7 @@ TOOLS = {
     "get_review": {"project"},
     "add_feedback": {"project", "body", "story_id"},
     "complete_review": {"project"},
+    "submit_plan": {"project"},
 }
 
 
@@ -206,11 +207,11 @@ def test_server_reports_unexpected_error_and_keeps_serving(env: Env) -> None:
 def test_caucus_mcp_command_serves_tools_over_stdio(tmp_path: Path, git_repo: Path) -> None:
     """`caucus mcp` を本物のプロセスとして起動すると、stdio で MCP のクライアントとつながり、
     ツールの一覧を返し、ストーリーを起票できること（E2E）。"""
-    home = tmp_path / "home"
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "caucus_race.cli.main", "mcp"],
-        env={"CAUCUS_HOME": str(home), "PATH": os.environ.get("PATH", "")},
+        env={"CAUCUS_CONFIG": str(tmp_path / "no-config.toml"), "PATH": os.environ.get("PATH", "")},
+        cwd=str(git_repo),
     )
 
     async def run() -> tuple[set[str], CallToolResult, CallToolResult]:
@@ -223,7 +224,7 @@ def test_caucus_mcp_command_serves_tools_over_stdio(tmp_path: Path, git_repo: Pa
     names, missing, status = asyncio.run(run())
 
     assert names == set(TOOLS)
-    # プロジェクトは未登録なので、ルール違反の結果が返る（サーバーの DB は CAUCUS_HOME の下にある）
+    # プロジェクトは未登録なので、ルール違反の結果が返る（データはカレントのリポジトリの sprint/ にある）
     assert missing.is_error is True
     assert text(missing) == f"プロジェクト {P} が見つかりません"
     assert status.is_error is True

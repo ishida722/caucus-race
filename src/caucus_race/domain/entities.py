@@ -21,7 +21,7 @@ def now() -> datetime:
 
 
 class Entity(BaseModel):
-    """永続化対象のエンティティ。id は `ST-12` のような接頭辞付きの連番。"""
+    """永続化対象のエンティティ。id は `ST-k7m2qx` のような接頭辞付きのランダムな文字列（domain/ids.py）。"""
 
     model_config = ConfigDict(validate_assignment=True)
 
@@ -36,9 +36,12 @@ class Project(Entity):
     id_prefix: ClassVar[str] = "PRJ"
 
     name: str
-    repo_path: Path
+    # 対象リポジトリの作業ツリー。マシンごとに異なるため、ファイルには保存しない（読み込み時に設定する）
+    repo_path: Path = Field(exclude=True)
     description: str = ""
     base_branch: str = "main"
+    # 計画の承認の方法。pr: 計画用ブランチの PR をマージする / local: caucus sprint approve で承認する
+    approval: Literal["pr", "local"] = "local"
     max_stories_per_sprint: int = 5
     executor_config: dict[str, Any] = Field(default_factory=lambda: {"type": "fake"})
     planner_config: dict[str, Any] = Field(default_factory=lambda: {"type": "manual"})
@@ -52,6 +55,8 @@ class Sprint(Entity):
     goal: str
     status: SprintStatus = SprintStatus.PLANNING
     branch: str | None = None
+    # 承認の方法が pr のとき、計画を作るブランチ
+    plan_branch: str | None = None
     plan_comment: str | None = None
     review_guide: str | None = None
     approved_at: datetime | None = None

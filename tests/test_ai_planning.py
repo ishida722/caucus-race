@@ -40,7 +40,7 @@ def planner() -> FakePlanner:
 def ai(tmp_path: Path, git_repo: Path, planner: FakePlanner, notifier: RecordingNotifier) -> AIApp:
     injector = Injector(
         [
-            AppModule(Settings(data_dir=tmp_path / "data")),
+            AppModule(Settings(repo_root=tmp_path / "target", local_dir=tmp_path / "data")),
             FakeAdaptersModule(FakeExecutor(), notifier, planner),
         ]
     )

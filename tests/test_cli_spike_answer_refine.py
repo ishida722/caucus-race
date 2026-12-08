@@ -53,7 +53,7 @@ def test_cli_spike_answer_refines_only_with_ai_planner_last_spike_and_refine_fla
     planner = FakePlanner()
     injector = Injector(
         [
-            AppModule(Settings(data_dir=tmp_path / "home")),
+            AppModule(Settings(repo_root=tmp_path / "target", local_dir=tmp_path / "home")),
             FakeAdaptersModule(FakeExecutor(), RecordingNotifier(), planner),
         ]
     )
